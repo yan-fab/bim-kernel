@@ -1,17 +1,7 @@
-#include "APIEnvir.h"
-#include "ACAPinc.h"
-
+#include "BimKernelHelpers.hpp"
+#include "BimKernelDocCommands.hpp"
+#include "BimKernelAdvancedCommands.hpp"
 #include "ResourceIds.hpp"
-#include "RS.hpp"
-#include "DGModule.hpp"
-#include "UniString.hpp"
-#include "ObjectState.hpp"
-#include "StringConversion.hpp"
-#include "API_Guid.hpp"
-#include "APIdefs_AttributeIndex.hpp"
-#include "Owner.hpp"
-#include <cmath>
-#include <cstring>
 
 static const GSResID AddOnInfoID         = ID_ADDON_INFO;
 static const Int32   AddOnNameID         = 1;
@@ -19,172 +9,24 @@ static const Int32   AddOnDescriptionID  = 2;
 static const short   AddOnMenuID         = ID_ADDON_MENU;
 static const Int32   AddOnCommandID      = 1;
 
-// =============================================================================
-// Helper Utilities
-// =============================================================================
-
-static API_AttributeIndex FindOrCreateLayerByName (const GS::UniString& layerName)
+// Helper to refresh memo.params when switching libInd on Object/Lamp/Door/Window
+static void RefreshMemoParamsForLibPart (Int32 libInd, API_ElementMemo& memo, double* outDefA = nullptr, double* outDefB = nullptr)
 {
-	if (layerName.IsEmpty ()) {
-		return APIApplicationLayerAttributeIndex;
-	}
-
-	API_Attr_Head attrHead {};
-	attrHead.typeID = API_LayerID;
-	GS::UniString searchName = layerName;
-	attrHead.uniStringNamePtr = &searchName;
-	if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-		return attrHead.index;
-	}
-
-	API_Attribute attrib {};
-	attrib.header.typeID = API_LayerID;
-	attrib.header.uniStringNamePtr = &searchName;
-	if (ACAPI_Attribute_Create (&attrib, nullptr) == NoError) {
-		return attrib.header.index;
-	}
-
-	return APIInvalidAttributeIndex;
-}
-
-static API_AttributeIndex FindBuildingMaterial (const GS::UniString& identifier)
-{
-	if (identifier.IsEmpty ()) {
-		return APIInvalidAttributeIndex;
-	}
-
-	API_Guid bmatGuid = APIGuidFromString (identifier.ToCStr ());
-	if (bmatGuid != APINULLGuid) {
-		API_Attr_Head attrHead {};
-		attrHead.typeID = API_BuildingMaterialID;
-		attrHead.guid = bmatGuid;
-		if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-			return attrHead.index;
+	double a = 0.0, b = 0.0;
+	Int32 addParNum = 0;
+	API_AddParType** addPars = nullptr;
+	if (ACAPI_LibraryPart_GetParams (libInd, &a, &b, &addParNum, &addPars) == NoError && addPars != nullptr) {
+		if (memo.params != nullptr) {
+			ACAPI_DisposeAddParHdl (&memo.params);
 		}
+		memo.params = addPars;
+		if (outDefA != nullptr) *outDefA = a;
+		if (outDefB != nullptr) *outDefB = b;
 	}
-
-	API_Attr_Head attrHead {};
-	attrHead.typeID = API_BuildingMaterialID;
-	GS::UniString searchName = identifier;
-	attrHead.uniStringNamePtr = &searchName;
-	if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-		return attrHead.index;
-	}
-
-	return APIInvalidAttributeIndex;
-}
-
-static API_AttributeIndex FindComposite (const GS::UniString& identifier)
-{
-	if (identifier.IsEmpty ()) {
-		return APIInvalidAttributeIndex;
-	}
-
-	API_Guid compGuid = APIGuidFromString (identifier.ToCStr ());
-	if (compGuid != APINULLGuid) {
-		API_Attr_Head attrHead {};
-		attrHead.typeID = API_CompWallID;
-		attrHead.guid = compGuid;
-		if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-			return attrHead.index;
-		}
-	}
-
-	API_Attr_Head attrHead {};
-	attrHead.typeID = API_CompWallID;
-	GS::UniString searchName = identifier;
-	attrHead.uniStringNamePtr = &searchName;
-	if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-		return attrHead.index;
-	}
-
-	return APIInvalidAttributeIndex;
-}
-
-static API_AttributeIndex FindSurfaceMaterial (const GS::UniString& identifier)
-{
-	if (identifier.IsEmpty ()) {
-		return APIInvalidAttributeIndex;
-	}
-
-	API_Guid matGuid = APIGuidFromString (identifier.ToCStr ());
-	if (matGuid != APINULLGuid) {
-		API_Attr_Head attrHead {};
-		attrHead.typeID = API_MaterialID;
-		attrHead.guid = matGuid;
-		if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-			return attrHead.index;
-		}
-	}
-
-	API_Attr_Head attrHead {};
-	attrHead.typeID = API_MaterialID;
-	GS::UniString searchName = identifier;
-	attrHead.uniStringNamePtr = &searchName;
-	if (ACAPI_Attribute_Search (&attrHead) == NoError) {
-		return attrHead.index;
-	}
-
-	return APIInvalidAttributeIndex;
-}
-
-static GS::UniString GetAttributeNameByIndex (API_AttrTypeID typeID, API_AttributeIndex index)
-{
-	if (index == APIInvalidAttributeIndex) {
-		return "";
-	}
-	API_Attribute attr {};
-	attr.header.typeID = typeID;
-	attr.header.index = index;
-	if (ACAPI_Attribute_Get (&attr) == NoError) {
-		return GS::UniString (attr.header.name);
-	}
-	return "";
 }
 
 // =============================================================================
-// BimKernel Base Command
-// =============================================================================
-
-class BimKernelBaseCommand : public API_AddOnCommand {
-public:
-	virtual GS::String GetNamespace () const override
-	{
-		return "BimKernel";
-	}
-
-	virtual GS::Optional<GS::UniString> GetSchemaDefinitions () const override
-	{
-		return GS::NoValue;
-	}
-
-	virtual GS::Optional<GS::UniString> GetInputParametersSchema () const override
-	{
-		return GS::NoValue;
-	}
-
-	virtual GS::Optional<GS::UniString> GetResponseSchema () const override
-	{
-		return GS::NoValue;
-	}
-
-	virtual API_AddOnCommandExecutionPolicy GetExecutionPolicy () const override
-	{
-		return API_AddOnCommandExecutionPolicy::ScheduleForExecutionOnMainThread;
-	}
-
-	virtual bool IsProcessWindowVisible () const override
-	{
-		return false;
-	}
-
-	virtual void OnResponseValidationFailed (const GS::ObjectState& /*response*/) const override
-	{
-	}
-};
-
-// =============================================================================
-// 1. Ping Command
+// 1. Ping Command (v4.0.0 — 39 Native C++ Commands)
 // =============================================================================
 
 class PingCommand : public BimKernelBaseCommand {
@@ -199,7 +41,7 @@ public:
 		GS::ObjectState res;
 		res.Add ("status", "ok");
 		res.Add ("addOn", "BimKernel");
-		res.Add ("version", "3.0.0");
+		res.Add ("version", "4.1.0");
 		res.Add ("accessLevel", 5);
 
 		API_ServerApplicationInfo appInfo {};
@@ -207,31 +49,61 @@ public:
 		res.Add ("archicadMainVersion", (Int32) appInfo.mainVersion);
 		res.Add ("archicadReleaseVersion", (Int32) appInfo.releaseVersion);
 		res.Add ("archicadBuildNum", (Int32) appInfo.buildNum);
-		res.Add ("message", "BimKernel Native C++ Kernel v3.0.0 connected.");
+
+		API_DatabaseInfo curDb {};
+		if (ACAPI_Database_GetCurrentDatabase (&curDb) == NoError) {
+			res.Add ("currentWindowType", (Int32) curDb.typeID);
+			res.Add ("currentDatabaseGuid", APIGuidToString (curDb.databaseUnId.elemSetId));
+		}
+
+		res.Add ("message", "BimKernel Native C++ Kernel v4.1.0 connected (39 commands active).");
+
+		const char* cmdNames[] = {
+			"Ping",
+			"ChangeElementsLayer",
+			"ManageHotlinks",
+			"DeleteElements",
+			"ListLayers",
+			"ModifyLayersState",
+			"PublishSet",
+			"ListLayoutDatabases",
+			"PlaceDrawingOnLayout",
+			"ManageLayouts",
+			"SetFloorPlanCutPlane",
+			"SolidElementOperations",
+			"ModifyElementsGeometry",
+			"CreateNativeElements",
+			"GetSetGDLParameters",
+			"DatabaseAndViewControl",
+			"ModifyBuildingMaterials",
+			"ManageComposites",
+			"ManageSurfaces",
+			"ManageStories",
+			"InspectElements",
+			"ManageNavigatorViews",
+			"DirectExport",
+			"ManageSectionsAndElevations",
+			"ManageDetailsAndWorksheets",
+			"Manage2DDrafting",
+			"ManageDimensions",
+			"ManageLabelsAndAutotext",
+			"ManageLibraryParts",
+			"ManageOpenings",
+			"ManageAdvancedBIMElements",
+			"ManageComplexProfiles",
+			"Manage3DViewAndCamera",
+			"Export3DMeshGeometry",
+			"ManageGraphicStandards",
+			"ManageRenovationAndOverrides",
+			"ManageSelectionAndGroups",
+			"QueryQuantitiesAndProperties",
+			"DetectClashes"
+		};
 
 		GS::Array<GS::UniString> commands;
-		commands.Push ("Ping");
-		commands.Push ("ChangeElementsLayer");
-		commands.Push ("ManageHotlinks");
-		commands.Push ("DeleteElements");
-		commands.Push ("ListLayers");
-		commands.Push ("ModifyLayersState");
-		commands.Push ("PublishSet");
-		commands.Push ("ListLayoutDatabases");
-		commands.Push ("PlaceDrawingOnLayout");
-		commands.Push ("SetFloorPlanCutPlane");
-		commands.Push ("SolidElementOperations");
-		commands.Push ("ModifyElementsGeometry");
-		commands.Push ("CreateNativeElements");
-		commands.Push ("GetSetGDLParameters");
-		commands.Push ("DatabaseAndViewControl");
-		commands.Push ("ModifyBuildingMaterials");
-		commands.Push ("ManageComposites");
-		commands.Push ("ManageSurfaces");
-		commands.Push ("ManageStories");
-		commands.Push ("InspectElements");
-		commands.Push ("ManageNavigatorViews");
-		commands.Push ("DirectExport");
+		for (size_t i = 0; i < sizeof (cmdNames) / sizeof (cmdNames[0]); ++i) {
+			commands.Push (cmdNames[i]);
+		}
 		res.Add ("commandCount", (Int32) commands.GetSize ());
 		res.Add ("commands", commands);
 		return res;
@@ -310,7 +182,7 @@ public:
 };
 
 // =============================================================================
-// 3. ManageHotlinks Command (list, break, delete, import)
+// 3. ManageHotlinks Command (list, break, delete, import) — Memory Leaks Fixed
 // =============================================================================
 
 class ManageHotlinksCommand : public BimKernelBaseCommand {
@@ -340,6 +212,11 @@ public:
 						nState.Add ("name", GS::UniString (node.name));
 						if (node.sourceLocation != nullptr) {
 							nState.Add ("sourceLocation", node.sourceLocation->ToDisplayText ());
+							delete node.sourceLocation;
+							node.sourceLocation = nullptr;
+						}
+						if (node.userData.data != nullptr) {
+							BMKillPtr (&node.userData.data);
 						}
 						GS::Array<API_Guid> instances;
 						ACAPI_Hotlink_GetHotlinkInstances (&node.guid, &instances);
@@ -413,10 +290,11 @@ public:
 			parameters.Get ("name", nodeName);
 			GS::UniString layerName;
 			parameters.Get ("layerName", layerName);
-			double posX = 0.0, posY = 0.0, posZ = 0.0;
+			double posX = 0.0, posY = 0.0, posZ = 0.0, angleDeg = 0.0;
 			parameters.Get ("x", posX);
 			parameters.Get ("y", posY);
 			parameters.Get ("z", posZ);
+			parameters.Get ("angleDeg", angleDeg);
 			short floorInd = 0;
 			Int32 floorParam = 0;
 			if (parameters.Get ("floorInd", floorParam)) {
@@ -436,11 +314,14 @@ public:
 				hotlinkNode.type = APIHotlink_Module;
 				hotlinkNode.storyRangeType = singleStory ? APIHotlink_SingleStory : APIHotlink_AllStories;
 				hotlinkNode.sourceLocation = new IO::Location (filePath);
-				GS::ucsncpy (hotlinkNode.name, nodeName.ToUStr (), API_UniLongNameLen - 1);
+				CopyUniToUCharBuf (hotlinkNode.name, nodeName);
 				hotlinkNode.refFloorInd = floorInd;
 
 				ACAPI_Hotlink_GetHotlinkStoryInfo (&hotlinkNode);
 				importErr = ACAPI_Hotlink_CreateHotlinkNode (&hotlinkNode);
+				delete hotlinkNode.sourceLocation;
+				hotlinkNode.sourceLocation = nullptr;
+
 				if (importErr != NoError) {
 					return importErr;
 				}
@@ -457,14 +338,17 @@ public:
 				element.hotlink.hotlinkNodeGuid = hotlinkNode.guid;
 				element.hotlink.ignoreTopFloorLinks = true;
 
-				for (Int32 j = 0; j < 12; ++j) {
-					element.hotlink.transformation.tmx[j] = 0.0;
-				}
-				element.hotlink.transformation.tmx[0]  = 1.0;
-				element.hotlink.transformation.tmx[5]  = 1.0;
-				element.hotlink.transformation.tmx[10] = 1.0;
+				const double rad = angleDeg * BK_PI / 180.0;
+				const double ca = std::cos (rad);
+				const double sa = std::sin (rad);
+				std::memset (element.hotlink.transformation.tmx, 0, sizeof (element.hotlink.transformation.tmx));
+				element.hotlink.transformation.tmx[0]  = ca;
+				element.hotlink.transformation.tmx[1]  = -sa;
 				element.hotlink.transformation.tmx[3]  = posX;
+				element.hotlink.transformation.tmx[4]  = sa;
+				element.hotlink.transformation.tmx[5]  = ca;
 				element.hotlink.transformation.tmx[7]  = posY;
+				element.hotlink.transformation.tmx[10] = 1.0;
 				element.hotlink.transformation.tmx[11] = posZ;
 
 				importErr = ACAPI_Element_Create (&element, nullptr);
@@ -514,9 +398,15 @@ public:
 			return res;
 		}
 
+		DatabaseSwitcher dbSwitch;
+		dbSwitch.SwitchToByParams (parameters);
+
 		GS::Array<API_Guid> guidsToDelete;
 		for (UIndex i = 0; i < elements.GetSize (); ++i) {
-			guidsToDelete.Push (APIGuidFromString (elements[i].ToCStr ()));
+			API_Guid g = APIGuidFromString (elements[i].ToCStr ());
+			if (g != APINULLGuid) {
+				guidsToDelete.Push (g);
+			}
 		}
 
 		GSErrCode err = ACAPI_CallUndoableCommand ("Delete Elements", [&] () -> GSErrCode {
@@ -579,7 +469,7 @@ public:
 };
 
 // =============================================================================
-// 6. ModifyLayersState Command (lock/unlock, show/hide, delete layers)
+// 6. ModifyLayersState Command (lock/unlock, show/hide, delete, create layers)
 // =============================================================================
 
 class ModifyLayersStateCommand : public BimKernelBaseCommand {
@@ -610,22 +500,28 @@ public:
 		bool deleteLayer = false;
 		parameters.Get ("deleteLayer", deleteLayer);
 
+		bool createIfMissing = false;
+		parameters.Get ("createIfMissing", createIfMissing);
+
 		Int32 modifiedCount = 0;
 		ACAPI_CallUndoableCommand ("Modify Layers State", [&] () -> GSErrCode {
 			for (UIndex i = 0; i < layerNames.GetSize (); ++i) {
-				API_Attr_Head attrHead {};
-				attrHead.typeID = API_LayerID;
-				GS::UniString searchName = layerNames[i];
-				attrHead.uniStringNamePtr = &searchName;
-				if (ACAPI_Attribute_Search (&attrHead) == NoError && attrHead.index != APIApplicationLayerAttributeIndex) {
+				API_AttributeIndex lIdx = createIfMissing
+					? FindOrCreateLayerByName (layerNames[i])
+					: FindAttributeByNameOrGuid (API_LayerID, layerNames[i]);
+
+				if (lIdx != APIInvalidAttributeIndex && lIdx != APIApplicationLayerAttributeIndex) {
 					if (deleteLayer) {
-						if (ACAPI_Attribute_Delete (attrHead) == NoError) {
+						API_Attr_Head delHead {};
+						delHead.typeID = API_LayerID;
+						delHead.index = lIdx;
+						if (ACAPI_Attribute_Delete (delHead) == NoError) {
 							modifiedCount++;
 						}
 					} else {
 						API_Attribute attr {};
 						attr.header.typeID = API_LayerID;
-						attr.header.index = attrHead.index;
+						attr.header.index = lIdx;
 						if (ACAPI_Attribute_Get (&attr) == NoError) {
 							if (hasLocked) {
 								if (lockedVal) attr.layer.head.flags |= APILay_Locked;
@@ -736,12 +632,9 @@ public:
 	virtual GS::ObjectState Execute (const GS::ObjectState& /*parameters*/, GS::ProcessControl& /*processControl*/) const override
 	{
 		GS::ObjectState res;
-		GS::Array<API_DatabaseUnId> layoutDbs;
-		GSErrCode err = ACAPI_Database_GetLayoutDatabases (nullptr, &layoutDbs);
-		if (err != NoError) {
-			res.Add ("success", false);
-			res.Add ("error", "Failed to retrieve layout databases");
-			return res;
+		GS::Array<API_DatabaseUnId> layoutDbs = ACAPI_Database_GetDatabasesForType (APIWind_LayoutID);
+		if (layoutDbs.IsEmpty ()) {
+			ACAPI_Database_GetLayoutDatabases (nullptr, &layoutDbs);
 		}
 
 		GS::Array<GS::ObjectState> layoutsArray;
@@ -767,7 +660,7 @@ public:
 };
 
 // =============================================================================
-// 9. PlaceDrawingOnLayout Command (single & batch layout sheet automation)
+// 9. PlaceDrawingOnLayout Command (single & batch + anchor/angle/name/crop)
 // =============================================================================
 
 class PlaceDrawingOnLayoutCommand : public BimKernelBaseCommand {
@@ -781,87 +674,91 @@ public:
 	{
 		GS::ObjectState res;
 
-		struct PlacementSpec {
-			API_Guid layoutGuid;
-			API_Guid viewGuid;
-			double posX;
-			double posY;
-			double ratio;
-		};
-
-		GS::Array<PlacementSpec> specs;
 		GS::Array<GS::ObjectState> placementsParam;
-		if (parameters.Get ("placements", placementsParam) && !placementsParam.IsEmpty ()) {
-			for (UIndex i = 0; i < placementsParam.GetSize (); ++i) {
-				GS::UniString lStr, vStr;
-				placementsParam[i].Get ("layoutGuid", lStr);
-				placementsParam[i].Get ("viewGuid", vStr);
-				double px = 0.21, py = 0.1485, rat = 1.0;
-				placementsParam[i].Get ("posX", px);
-				placementsParam[i].Get ("posY", py);
-				placementsParam[i].Get ("ratio", rat);
-				if (!lStr.IsEmpty () && !vStr.IsEmpty ()) {
-					specs.Push ({ APIGuidFromString (lStr.ToCStr ()), APIGuidFromString (vStr.ToCStr ()), px, py, rat });
-				}
-			}
-		} else {
-			GS::UniString lStr, vStr;
-			parameters.Get ("layoutGuid", lStr);
-			parameters.Get ("viewGuid", vStr);
-			double px = 0.21, py = 0.1485, rat = 1.0;
-			parameters.Get ("posX", px);
-			parameters.Get ("posY", py);
-			parameters.Get ("ratio", rat);
-			if (!lStr.IsEmpty () && !vStr.IsEmpty ()) {
-				specs.Push ({ APIGuidFromString (lStr.ToCStr ()), APIGuidFromString (vStr.ToCStr ()), px, py, rat });
+		if (!parameters.Get ("placements", placementsParam) || placementsParam.IsEmpty ()) {
+			if (parameters.Contains ("layoutGuid") && parameters.Contains ("viewGuid")) {
+				placementsParam.Push (parameters);
 			}
 		}
 
-		if (specs.IsEmpty ()) {
+		if (placementsParam.IsEmpty ()) {
 			res.Add ("success", false);
 			res.Add ("error", "Provide layoutGuid and viewGuid, or placements array");
 			return res;
 		}
 
-		API_DatabaseInfo origDb {};
-		ACAPI_Database_GetCurrentDatabase (&origDb);
-
+		DatabaseSwitcher dbSwitch;
 		GS::Array<GS::UniString> createdDrawings;
 		GSErrCode lastErr = NoError;
 
 		ACAPI_CallUndoableCommand ("Place Drawings On Layout", [&] () -> GSErrCode {
-			for (UIndex i = 0; i < specs.GetSize (); ++i) {
-				API_DatabaseInfo targetDb {};
-				targetDb.typeID = APIWind_LayoutID;
-				targetDb.databaseUnId.elemSetId = specs[i].layoutGuid;
+			for (UIndex i = 0; i < placementsParam.GetSize (); ++i) {
+				const GS::ObjectState& sp = placementsParam[i];
+				GS::UniString lStr, vStr;
+				sp.Get ("layoutGuid", lStr);
+				sp.Get ("viewGuid", vStr);
+				if (lStr.IsEmpty () || vStr.IsEmpty ()) {
+					continue;
+				}
 
-				GSErrCode dbErr = ACAPI_Database_ChangeCurrentDatabase (&targetDb);
-				if (dbErr != NoError) {
-					lastErr = dbErr;
+				API_Guid layoutGuid = APIGuidFromString (lStr.ToCStr ());
+				API_Guid viewGuid   = APIGuidFromString (vStr.ToCStr ());
+				if (!dbSwitch.SwitchTo (APIWind_LayoutID, layoutGuid)) {
+					lastErr = APIERR_BADDATABASE;
 					continue;
 				}
 
 				API_Element element {};
+				API_ElementMemo memo {};
 				element.header.type = API_DrawingID;
-				if (ACAPI_Element_GetDefaults (&element, nullptr) == NoError) {
-					element.drawing.drawingGuid = specs[i].viewGuid;
-					element.drawing.pos.x = specs[i].posX;
-					element.drawing.pos.y = specs[i].posY;
-					element.drawing.ratio = specs[i].ratio;
-					element.drawing.anchorPoint = APIAnc_MM;
-					element.drawing.isCutWithFrame = false;
+				if (ACAPI_Element_GetDefaults (&element, &memo) == NoError) {
+					element.drawing.drawingGuid = viewGuid;
+					double px = 0.21, py = 0.1485, rat = 1.0, angDeg = 0.0;
+					sp.Get ("posX", px);
+					sp.Get ("posY", py);
+					sp.Get ("ratio", rat);
+					element.drawing.pos = { px, py };
+					element.drawing.ratio = rat;
 
-					GSErrCode crErr = ACAPI_Element_Create (&element, nullptr);
+					Int32 anc = (Int32) APIAnc_MM;
+					if (sp.Get ("anchorPoint", anc)) {
+						element.drawing.anchorPoint = (API_AnchorID) anc;
+					} else {
+						element.drawing.anchorPoint = APIAnc_MM;
+					}
+					if (sp.Get ("angleDeg", angDeg)) {
+						element.drawing.angle = angDeg * BK_PI / 180.0;
+					} else if (sp.Contains ("angle")) {
+						sp.Get ("angle", element.drawing.angle);
+					}
+
+					GS::UniString dName;
+					if (sp.Get ("name", dName) && !dName.IsEmpty ()) {
+						element.drawing.nameType = APIName_CustomName;
+						CopyUniToCharBuf (element.drawing.name, dName);
+					}
+					GS::UniString custNum;
+					if (sp.Get ("customNumber", custNum) && !custNum.IsEmpty ()) {
+						element.drawing.numberingType = APINumbering_CustomNum;
+						CopyUniToCharBuf (element.drawing.customNumber, custNum);
+					}
+
+					GS::Array<GS::ObjectState> cropPts;
+					bool hasCrop = sp.Get ("cropPolygon", cropPts) && cropPts.GetSize () >= 3;
+					if (hasCrop && PopulatePolygonInMemo (cropPts, element.drawing.poly, memo, nullptr, nullptr, true)) {
+						element.drawing.isCutWithFrame = true;
+					} else {
+						element.drawing.isCutWithFrame = false;
+					}
+
+					GSErrCode crErr = ACAPI_Element_Create (&element, hasCrop ? &memo : nullptr);
 					if (crErr == NoError) {
 						createdDrawings.Push (APIGuidToString (element.header.guid));
 					} else {
 						lastErr = crErr;
 					}
 				}
-			}
-
-			if (origDb.typeID != API_ZombieWindowID) {
-				ACAPI_Database_ChangeCurrentDatabase (&origDb);
+				ACAPI_DisposeElemMemoHdls (&memo);
 			}
 			return NoError;
 		});
@@ -877,7 +774,808 @@ public:
 };
 
 // =============================================================================
-// 10. SetFloorPlanCutPlane Command
+// 10. ManageLayouts Command (v4.0.0 — Subsets, UpdateDrawings, Crop, UTF-16 Fix)
+// =============================================================================
+
+class ManageLayoutsCommand : public BimKernelBaseCommand {
+public:
+	virtual GS::String GetName () const override
+	{
+		return "ManageLayouts";
+	}
+
+	virtual GS::ObjectState Execute (const GS::ObjectState& parameters, GS::ProcessControl& /*processControl*/) const override
+	{
+		GS::UniString action = "list";
+		parameters.Get ("action", action);
+
+		if (action == "list") {
+			return ListLayouts ();
+		} else if (action == "listMasters") {
+			return ListMasterLayouts ();
+		} else if (action == "get") {
+			return GetLayout (parameters);
+		} else if (action == "create") {
+			return CreateLayout (parameters);
+		} else if (action == "createSubset") {
+			return CreateSubset (parameters);
+		} else if (action == "modify") {
+			return ModifyLayout (parameters);
+		} else if (action == "delete") {
+			return DeleteLayout (parameters);
+		} else if (action == "goTo") {
+			return GoToLayout (parameters);
+		} else if (action == "listDrawings") {
+			return ListDrawings (parameters);
+		} else if (action == "deleteDrawing") {
+			return DeleteDrawing (parameters);
+		} else if (action == "modifyDrawing") {
+			return ModifyDrawing (parameters);
+		} else if (action == "updateDrawings") {
+			return UpdateDrawings (parameters);
+		}
+
+		GS::ObjectState res;
+		res.Add ("success", false);
+		res.Add ("error", "Unknown action. Supported: list, listMasters, get, create, createSubset, modify, delete, goTo, listDrawings, deleteDrawing, modifyDrawing, updateDrawings");
+		return res;
+	}
+
+private:
+	static void ReadMarginsFromParams (const GS::ObjectState& parameters, API_LayoutInfo& lInfo, bool& changed)
+	{
+		if (parameters.Contains ("leftMargin"))   { parameters.Get ("leftMargin", lInfo.leftMargin);     changed = true; }
+		if (parameters.Contains ("topMargin"))    { parameters.Get ("topMargin", lInfo.topMargin);       changed = true; }
+		if (parameters.Contains ("rightMargin"))  { parameters.Get ("rightMargin", lInfo.rightMargin);   changed = true; }
+		if (parameters.Contains ("bottomMargin")) { parameters.Get ("bottomMargin", lInfo.bottomMargin); changed = true; }
+		else if (parameters.Contains ("bottom_margin")) { parameters.Get ("bottom_margin", lInfo.bottomMargin); changed = true; }
+	}
+
+	GS::ObjectState ListLayouts () const
+	{
+		GS::ObjectState res;
+		GS::Array<API_DatabaseUnId> layoutDbs = ACAPI_Database_GetDatabasesForType (APIWind_LayoutID);
+		if (layoutDbs.IsEmpty ()) {
+			ACAPI_Database_GetLayoutDatabases (nullptr, &layoutDbs);
+		}
+
+		GS::Array<GS::ObjectState> layoutsArray;
+		for (UIndex i = 0; i < layoutDbs.GetSize (); ++i) {
+			API_DatabaseInfo dbInfo {};
+			dbInfo.databaseUnId = layoutDbs[i];
+			dbInfo.typeID = APIWind_LayoutID;
+			if (ACAPI_Window_GetDatabaseInfo (&dbInfo) == NoError) {
+				GS::ObjectState lState;
+				lState.Add ("guid", APIGuidToString (dbInfo.databaseUnId.elemSetId));
+				lState.Add ("name", GS::UniString (dbInfo.name));
+				lState.Add ("title", GS::UniString (dbInfo.title));
+				lState.Add ("ref", GS::UniString (dbInfo.ref));
+				lState.Add ("masterLayoutGuid", APIGuidToString (dbInfo.masterLayoutUnId.elemSetId));
+
+				API_LayoutInfo lInfo {};
+				if (ACAPI_Navigator_GetLayoutSets (&lInfo, &dbInfo.databaseUnId) == NoError) {
+					lState.Add ("sizeX", lInfo.sizeX);
+					lState.Add ("sizeY", lInfo.sizeY);
+					lState.Add ("leftMargin", lInfo.leftMargin);
+					lState.Add ("topMargin", lInfo.topMargin);
+					lState.Add ("rightMargin", lInfo.rightMargin);
+					lState.Add ("bottomMargin", lInfo.bottomMargin);
+					lState.Add ("customLayoutNumber", GS::UniString (lInfo.customLayoutNumber));
+					lState.Add ("customLayoutNumbering", lInfo.customLayoutNumbering);
+					lState.Add ("doNotIncludeInNumbering", lInfo.doNotIncludeInNumbering);
+					lState.Add ("showMasterBelow", lInfo.showMasterBelow);
+					lState.Add ("currentRevisionId", GS::UniString (lInfo.currentRevisionId));
+					if (lInfo.customData != nullptr) {
+						delete lInfo.customData;
+						lInfo.customData = nullptr;
+					}
+				}
+				layoutsArray.Push (lState);
+			}
+		}
+
+		res.Add ("success", true);
+		res.Add ("count", (Int32) layoutsArray.GetSize ());
+		res.Add ("layouts", layoutsArray);
+		return res;
+	}
+
+	GS::ObjectState ListMasterLayouts () const
+	{
+		GS::ObjectState res;
+		GS::Array<API_DatabaseUnId> masterDbs = ACAPI_Database_GetDatabasesForType (APIWind_MasterLayoutID);
+		if (masterDbs.IsEmpty ()) {
+			ACAPI_Database_GetMasterLayoutDatabases (nullptr, &masterDbs);
+		}
+
+		GS::Array<GS::ObjectState> mastersArray;
+		for (UIndex i = 0; i < masterDbs.GetSize (); ++i) {
+			API_DatabaseInfo dbInfo {};
+			dbInfo.databaseUnId = masterDbs[i];
+			dbInfo.typeID = APIWind_MasterLayoutID;
+			if (ACAPI_Window_GetDatabaseInfo (&dbInfo) == NoError) {
+				GS::ObjectState mState;
+				mState.Add ("guid", APIGuidToString (dbInfo.databaseUnId.elemSetId));
+				mState.Add ("name", GS::UniString (dbInfo.name));
+				mState.Add ("title", GS::UniString (dbInfo.title));
+				mState.Add ("ref", GS::UniString (dbInfo.ref));
+
+				API_LayoutInfo lInfo {};
+				if (ACAPI_Navigator_GetLayoutSets (&lInfo, &dbInfo.databaseUnId) == NoError) {
+					mState.Add ("sizeX", lInfo.sizeX);
+					mState.Add ("sizeY", lInfo.sizeY);
+					mState.Add ("leftMargin", lInfo.leftMargin);
+					mState.Add ("topMargin", lInfo.topMargin);
+					mState.Add ("rightMargin", lInfo.rightMargin);
+					mState.Add ("bottomMargin", lInfo.bottomMargin);
+					if (lInfo.customData != nullptr) {
+						delete lInfo.customData;
+						lInfo.customData = nullptr;
+					}
+				}
+				mastersArray.Push (mState);
+			}
+		}
+
+		res.Add ("success", true);
+		res.Add ("count", (Int32) mastersArray.GetSize ());
+		res.Add ("masters", mastersArray);
+		return res;
+	}
+
+	GS::ObjectState CreateSubset (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString name = "Subconjunto";
+		parameters.Get ("name", name);
+
+		API_SubSet subSet {};
+		ACAPI_Navigator_GetSubSetDefault (&subSet);
+		CopyUniToUCharBuf (subSet.name, name);
+
+		GS::UniString prefix;
+		if (parameters.Get ("prefix", prefix) && !prefix.IsEmpty ()) {
+			subSet.addOwnPrefix = true;
+			CopyUniToUCharBuf (subSet.ownPrefix, prefix);
+		}
+
+		API_Guid parentGuid = APINULLGuid;
+		GS::UniString parentStr;
+		if (parameters.Get ("parentGuid", parentStr) && !parentStr.IsEmpty ()) {
+			parentGuid = APIGuidFromString (parentStr.ToCStr ());
+		} else {
+			API_NavigatorSet navSet {};
+			navSet.mapId = API_LayoutMap;
+			if (ACAPI_Navigator_GetNavigatorSet (&navSet) == NoError) {
+				parentGuid = navSet.rootGuid;
+			}
+		}
+
+		GSErrCode err = ACAPI_Navigator_CreateSubSet (&subSet, parentGuid != APINULLGuid ? &parentGuid : nullptr);
+		res.Add ("success", err == NoError);
+		res.Add ("name", name);
+		if (err != NoError) {
+			res.Add ("errorCode", (Int32) err);
+		}
+		return res;
+	}
+
+	GS::ObjectState UpdateDrawings (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::Array<API_Guid> drawingsToUpdate;
+
+		GS::Array<GS::UniString> guidList;
+		if (parameters.Get ("drawingGuids", guidList) && !guidList.IsEmpty ()) {
+			for (UIndex i = 0; i < guidList.GetSize (); ++i) {
+				API_Guid g = APIGuidFromString (guidList[i].ToCStr ());
+				if (g != APINULLGuid) drawingsToUpdate.Push (g);
+			}
+		} else {
+			GS::UniString layoutGuidStr;
+			if (parameters.Get ("layoutGuid", layoutGuidStr) && !layoutGuidStr.IsEmpty ()) {
+				DatabaseSwitcher dbSwitch;
+				if (dbSwitch.SwitchTo (APIWind_LayoutID, APIGuidFromString (layoutGuidStr.ToCStr ()))) {
+					ACAPI_Element_GetElemList (API_DrawingID, &drawingsToUpdate);
+				}
+			} else {
+				GS::Array<API_DatabaseUnId> layoutDbs = ACAPI_Database_GetDatabasesForType (APIWind_LayoutID);
+				DatabaseSwitcher dbSwitch;
+				for (UIndex i = 0; i < layoutDbs.GetSize (); ++i) {
+					if (dbSwitch.SwitchTo (APIWind_LayoutID, layoutDbs[i].elemSetId)) {
+						GS::Array<API_Guid> sheetDrawings;
+						ACAPI_Element_GetElemList (API_DrawingID, &sheetDrawings);
+						for (UIndex k = 0; k < sheetDrawings.GetSize (); ++k) {
+							drawingsToUpdate.Push (sheetDrawings[k]);
+						}
+					}
+				}
+			}
+		}
+
+		if (drawingsToUpdate.IsEmpty ()) {
+			res.Add ("success", true);
+			res.Add ("updatedCount", 0);
+			return res;
+		}
+
+		GSErrCode err = ACAPI_Drawing_Update_Drawings (drawingsToUpdate);
+		res.Add ("success", err == NoError);
+		res.Add ("updatedCount", (Int32) drawingsToUpdate.GetSize ());
+		if (err != NoError) res.Add ("errorCode", (Int32) err);
+		return res;
+	}
+
+	GS::ObjectState GetLayout (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString targetGuidStr;
+		parameters.Get ("guid", targetGuidStr);
+		GS::UniString targetName;
+		parameters.Get ("name", targetName);
+		GS::UniString targetCustNum;
+		parameters.Get ("customNumber", targetCustNum);
+
+		GS::Array<API_DatabaseUnId> layoutDbs = ACAPI_Database_GetDatabasesForType (APIWind_LayoutID);
+		if (layoutDbs.IsEmpty ()) {
+			ACAPI_Database_GetLayoutDatabases (nullptr, &layoutDbs);
+		}
+
+		bool found = false;
+		API_DatabaseInfo matchDb {};
+		API_LayoutInfo matchLayoutInfo {};
+
+		for (UIndex i = 0; i < layoutDbs.GetSize (); ++i) {
+			API_DatabaseInfo dbInfo {};
+			dbInfo.databaseUnId = layoutDbs[i];
+			dbInfo.typeID = APIWind_LayoutID;
+			if (ACAPI_Window_GetDatabaseInfo (&dbInfo) == NoError) {
+				API_LayoutInfo lInfo {};
+				bool gotSets = (ACAPI_Navigator_GetLayoutSets (&lInfo, &dbInfo.databaseUnId) == NoError);
+
+				bool matches = false;
+				if (!targetGuidStr.IsEmpty ()) {
+					matches = (APIGuidToString (dbInfo.databaseUnId.elemSetId) == targetGuidStr);
+				} else if (!targetName.IsEmpty ()) {
+					matches = (GS::UniString (dbInfo.name) == targetName || GS::UniString (lInfo.layoutName) == targetName || GS::UniString (dbInfo.title).Contains (targetName));
+				} else if (!targetCustNum.IsEmpty () && gotSets) {
+					matches = (GS::UniString (lInfo.customLayoutNumber) == targetCustNum);
+				}
+
+				if (matches) {
+					matchDb = dbInfo;
+					matchLayoutInfo = lInfo;
+					found = true;
+					break;
+				} else {
+					if (lInfo.customData != nullptr) {
+						delete lInfo.customData;
+						lInfo.customData = nullptr;
+					}
+				}
+			}
+		}
+
+		if (!found) {
+			res.Add ("success", false);
+			res.Add ("error", "Layout sheet not found");
+			return res;
+		}
+
+		GS::ObjectState lState;
+		lState.Add ("guid", APIGuidToString (matchDb.databaseUnId.elemSetId));
+		lState.Add ("name", GS::UniString (matchDb.name));
+		lState.Add ("title", GS::UniString (matchDb.title));
+		lState.Add ("ref", GS::UniString (matchDb.ref));
+		lState.Add ("masterLayoutGuid", APIGuidToString (matchDb.masterLayoutUnId.elemSetId));
+		lState.Add ("sizeX", matchLayoutInfo.sizeX);
+		lState.Add ("sizeY", matchLayoutInfo.sizeY);
+		lState.Add ("leftMargin", matchLayoutInfo.leftMargin);
+		lState.Add ("topMargin", matchLayoutInfo.topMargin);
+		lState.Add ("rightMargin", matchLayoutInfo.rightMargin);
+		lState.Add ("bottomMargin", matchLayoutInfo.bottomMargin);
+		lState.Add ("customLayoutNumber", GS::UniString (matchLayoutInfo.customLayoutNumber));
+		lState.Add ("customLayoutNumbering", matchLayoutInfo.customLayoutNumbering);
+		lState.Add ("doNotIncludeInNumbering", matchLayoutInfo.doNotIncludeInNumbering);
+		lState.Add ("showMasterBelow", matchLayoutInfo.showMasterBelow);
+		lState.Add ("currentRevisionId", GS::UniString (matchLayoutInfo.currentRevisionId));
+
+		if (matchLayoutInfo.customData != nullptr) {
+			delete matchLayoutInfo.customData;
+			matchLayoutInfo.customData = nullptr;
+		}
+
+		DatabaseSwitcher dbSwitch;
+		dbSwitch.SwitchTo (APIWind_LayoutID, matchDb.databaseUnId.elemSetId);
+
+		GS::Array<API_Guid> elemGuids;
+		ACAPI_Element_GetElemList (API_DrawingID, &elemGuids);
+		GS::Array<GS::ObjectState> drawingsArray;
+		for (UIndex i = 0; i < elemGuids.GetSize (); ++i) {
+			API_Element elem {};
+			elem.header.guid = elemGuids[i];
+			if (ACAPI_Element_Get (&elem) == NoError) {
+				GS::ObjectState dState;
+				dState.Add ("guid", APIGuidToString (elem.header.guid));
+				dState.Add ("viewGuid", APIGuidToString (elem.drawing.drawingGuid));
+				dState.Add ("name", GS::UniString (elem.drawing.name));
+				dState.Add ("customNumber", GS::UniString (elem.drawing.customNumber));
+				dState.Add ("posX", elem.drawing.pos.x);
+				dState.Add ("posY", elem.drawing.pos.y);
+				dState.Add ("ratio", elem.drawing.ratio);
+				dState.Add ("angle", elem.drawing.angle);
+				dState.Add ("drawingScale", elem.drawing.drawingScale);
+				dState.Add ("anchorPoint", (Int32) elem.drawing.anchorPoint);
+				drawingsArray.Push (dState);
+			}
+		}
+
+		res.Add ("success", true);
+		res.Add ("layout", lState);
+		res.Add ("drawings", drawingsArray);
+		res.Add ("drawingCount", (Int32) drawingsArray.GetSize ());
+		return res;
+	}
+
+	GS::ObjectState CreateLayout (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+
+		DatabaseSwitcher dbSwitch;
+		dbSwitch.SwitchTo (APIWind_FloorPlanID);
+
+		GS::Array<API_DatabaseUnId> masterDbs = ACAPI_Database_GetDatabasesForType (APIWind_MasterLayoutID);
+		if (masterDbs.IsEmpty ()) {
+			ACAPI_Database_GetMasterLayoutDatabases (nullptr, &masterDbs);
+		}
+		if (masterDbs.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "No master layouts found in project");
+			return res;
+		}
+
+		API_DatabaseUnId masterDbUnId = masterDbs[0];
+		GS::UniString masterGuidStr;
+		if (parameters.Get ("masterGuid", masterGuidStr) && !masterGuidStr.IsEmpty ()) {
+			API_Guid targetMasterGuid = APIGuidFromString (masterGuidStr.ToCStr ());
+			for (UIndex i = 0; i < masterDbs.GetSize (); ++i) {
+				if (masterDbs[i].elemSetId == targetMasterGuid) {
+					masterDbUnId = masterDbs[i];
+					break;
+				}
+			}
+		} else {
+			GS::UniString masterNameStr;
+			if (parameters.Get ("masterName", masterNameStr) && !masterNameStr.IsEmpty ()) {
+				for (UIndex i = 0; i < masterDbs.GetSize (); ++i) {
+					API_DatabaseInfo mDbInfo {};
+					mDbInfo.databaseUnId = masterDbs[i];
+					mDbInfo.typeID = APIWind_MasterLayoutID;
+					if (ACAPI_Window_GetDatabaseInfo (&mDbInfo) == NoError) {
+						if (GS::UniString (mDbInfo.name) == masterNameStr || GS::UniString (mDbInfo.title).Contains (masterNameStr)) {
+							masterDbUnId = masterDbs[i];
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		GS::Array<API_DatabaseUnId> preLayoutDbs = ACAPI_Database_GetDatabasesForType (APIWind_LayoutID);
+
+		API_LayoutInfo lInfo {};
+		GS::UniString name;
+		parameters.Get ("name", name);
+		if (name.IsEmpty ()) {
+			name = "Nova Folha";
+		}
+		CopyUniToUCharBuf (lInfo.layoutName, name);
+
+		GS::UniString custNum;
+		if (parameters.Get ("customNumber", custNum) && !custNum.IsEmpty ()) {
+			lInfo.customLayoutNumbering = true;
+			CopyUniToCharBuf (lInfo.customLayoutNumber, custNum);
+		}
+
+		bool hasCustomSets = false;
+		if (parameters.Contains ("sizeX")) { parameters.Get ("sizeX", lInfo.sizeX); hasCustomSets = true; }
+		if (parameters.Contains ("sizeY")) { parameters.Get ("sizeY", lInfo.sizeY); hasCustomSets = true; }
+		ReadMarginsFromParams (parameters, lInfo, hasCustomSets);
+		if (parameters.Contains ("showMasterBelow")) { parameters.Get ("showMasterBelow", lInfo.showMasterBelow); hasCustomSets = true; }
+
+		GSErrCode createErr = ACAPI_Navigator_CreateLayout (&lInfo, &masterDbUnId);
+		if (createErr != NoError) {
+			if (lInfo.customData != nullptr) {
+				delete lInfo.customData;
+			}
+			res.Add ("success", false);
+			res.Add ("errorCode", (Int32) createErr);
+			res.Add ("error", "Failed to create layout sheet (ACAPI_Navigator_CreateLayout error)");
+			return res;
+		}
+
+		GS::Array<API_DatabaseUnId> postLayoutDbs = ACAPI_Database_GetDatabasesForType (APIWind_LayoutID);
+		API_DatabaseUnId newDbUnId {};
+		bool foundNew = false;
+		for (UIndex i = 0; i < postLayoutDbs.GetSize (); ++i) {
+			bool existed = false;
+			for (UIndex j = 0; j < preLayoutDbs.GetSize (); ++j) {
+				if (postLayoutDbs[i].elemSetId == preLayoutDbs[j].elemSetId) {
+					existed = true;
+					break;
+				}
+			}
+			if (!existed) {
+				newDbUnId = postLayoutDbs[i];
+				foundNew = true;
+				break;
+			}
+		}
+		if (!foundNew && !postLayoutDbs.IsEmpty ()) {
+			newDbUnId = postLayoutDbs[postLayoutDbs.GetSize () - 1];
+		}
+
+		if (hasCustomSets) {
+			ACAPI_Navigator_ChangeLayoutSets (&lInfo, &newDbUnId);
+		}
+		if (lInfo.customData != nullptr) {
+			delete lInfo.customData;
+			lInfo.customData = nullptr;
+		}
+
+		bool goTo = false;
+		if (parameters.Get ("goTo", goTo) && goTo) {
+			dbSwitch.CancelRestore ();
+			API_DatabaseInfo targetDb {};
+			targetDb.typeID = APIWind_LayoutID;
+			targetDb.databaseUnId = newDbUnId;
+			ACAPI_Database_ChangeCurrentDatabase (&targetDb);
+			API_WindowInfo winInfo {};
+			winInfo.typeID = APIWind_LayoutID;
+			winInfo.databaseUnId = newDbUnId;
+			ACAPI_Window_ChangeWindow (&winInfo);
+		}
+
+		res.Add ("success", true);
+		res.Add ("guid", APIGuidToString (newDbUnId.elemSetId));
+		res.Add ("name", name);
+		if (!custNum.IsEmpty ()) {
+			res.Add ("customNumber", custNum);
+		}
+		res.Add ("masterGuid", APIGuidToString (masterDbUnId.elemSetId));
+		return res;
+	}
+
+	GS::ObjectState ModifyLayout (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString guidStr;
+		if (!parameters.Get ("guid", guidStr) || guidStr.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "Missing layout guid parameter");
+			return res;
+		}
+
+		API_Guid targetGuid = APIGuidFromString (guidStr.ToCStr ());
+		API_DatabaseInfo dbInfo {};
+		dbInfo.typeID = APIWind_LayoutID;
+		dbInfo.databaseUnId.elemSetId = targetGuid;
+		if (ACAPI_Window_GetDatabaseInfo (&dbInfo) != NoError) {
+			res.Add ("success", false);
+			res.Add ("error", "Layout database not found for given guid");
+			return res;
+		}
+
+		bool dbModified = false;
+		GS::UniString newName;
+		if (parameters.Get ("name", newName) && !newName.IsEmpty ()) {
+			CopyUniToUCharBuf (dbInfo.name, newName);
+			dbModified = true;
+		}
+		GS::UniString masterGuidStr;
+		if (parameters.Get ("masterGuid", masterGuidStr) && !masterGuidStr.IsEmpty ()) {
+			dbInfo.masterLayoutUnId.elemSetId = APIGuidFromString (masterGuidStr.ToCStr ());
+			dbModified = true;
+		}
+		if (dbModified) {
+			ACAPI_Database_ModifyDatabase (&dbInfo);
+		}
+
+		API_LayoutInfo lInfo {};
+		if (ACAPI_Navigator_GetLayoutSets (&lInfo, &dbInfo.databaseUnId) == NoError) {
+			bool setsChanged = false;
+			if (!newName.IsEmpty ()) {
+				CopyUniToUCharBuf (lInfo.layoutName, newName);
+				setsChanged = true;
+			}
+			GS::UniString newCustNum;
+			if (parameters.Get ("customNumber", newCustNum)) {
+				lInfo.customLayoutNumbering = true;
+				CopyUniToCharBuf (lInfo.customLayoutNumber, newCustNum);
+				setsChanged = true;
+			}
+			if (parameters.Contains ("sizeX")) {
+				parameters.Get ("sizeX", lInfo.sizeX);
+				setsChanged = true;
+			}
+			if (parameters.Contains ("sizeY")) {
+				parameters.Get ("sizeY", lInfo.sizeY);
+				setsChanged = true;
+			}
+			ReadMarginsFromParams (parameters, lInfo, setsChanged);
+			if (parameters.Contains ("showMasterBelow")) {
+				parameters.Get ("showMasterBelow", lInfo.showMasterBelow);
+				setsChanged = true;
+			}
+
+			if (setsChanged) {
+				ACAPI_Navigator_ChangeLayoutSets (&lInfo, &dbInfo.databaseUnId);
+			}
+			if (lInfo.customData != nullptr) {
+				delete lInfo.customData;
+				lInfo.customData = nullptr;
+			}
+		}
+
+		res.Add ("success", true);
+		res.Add ("guid", guidStr);
+		return res;
+	}
+
+	GS::ObjectState DeleteLayout (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString guidStr;
+		if (!parameters.Get ("guid", guidStr) || guidStr.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "Missing layout guid");
+			return res;
+		}
+
+		API_Guid targetGuid = APIGuidFromString (guidStr.ToCStr ());
+		API_DatabaseInfo dbInfo {};
+		dbInfo.typeID = APIWind_LayoutID;
+		dbInfo.databaseUnId.elemSetId = targetGuid;
+		if (ACAPI_Window_GetDatabaseInfo (&dbInfo) != NoError) {
+			res.Add ("success", false);
+			res.Add ("error", "Layout not found");
+			return res;
+		}
+
+		API_DatabaseInfo curDb {};
+		ACAPI_Database_GetCurrentDatabase (&curDb);
+		if (curDb.databaseUnId.elemSetId == targetGuid) {
+			API_DatabaseInfo planDb {};
+			planDb.typeID = APIWind_FloorPlanID;
+			ACAPI_Database_ChangeCurrentDatabase (&planDb);
+		}
+
+		GSErrCode delErr = ACAPI_Database_DeleteDatabase (&dbInfo);
+		res.Add ("success", delErr == NoError);
+		if (delErr != NoError) {
+			res.Add ("errorCode", (Int32) delErr);
+			res.Add ("error", "ACAPI_Database_DeleteDatabase failed");
+		}
+		return res;
+	}
+
+	GS::ObjectState GoToLayout (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString guidStr;
+		if (!parameters.Get ("guid", guidStr) || guidStr.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "Missing layout guid");
+			return res;
+		}
+
+		API_Guid targetGuid = APIGuidFromString (guidStr.ToCStr ());
+		API_DatabaseInfo targetDb {};
+		targetDb.typeID = APIWind_LayoutID;
+		targetDb.databaseUnId.elemSetId = targetGuid;
+		if (ACAPI_Window_GetDatabaseInfo (&targetDb) != NoError) {
+			res.Add ("success", false);
+			res.Add ("error", "Layout not found");
+			return res;
+		}
+
+		GSErrCode dbErr = ACAPI_Database_ChangeCurrentDatabase (&targetDb);
+		API_WindowInfo winInfo {};
+		winInfo.typeID = APIWind_LayoutID;
+		winInfo.databaseUnId = targetDb.databaseUnId;
+		GSErrCode winErr = ACAPI_Window_ChangeWindow (&winInfo);
+
+		res.Add ("success", dbErr == NoError || winErr == NoError);
+		res.Add ("guid", guidStr);
+		res.Add ("title", GS::UniString (targetDb.title));
+		return res;
+	}
+
+	GS::ObjectState ListDrawings (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString guidStr;
+		if (!parameters.Get ("guid", guidStr) || guidStr.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "Missing layout guid");
+			return res;
+		}
+
+		DatabaseSwitcher dbSwitch;
+		if (!dbSwitch.SwitchTo (APIWind_LayoutID, APIGuidFromString (guidStr.ToCStr ()))) {
+			res.Add ("success", false);
+			res.Add ("error", "Failed to switch to layout database");
+			return res;
+		}
+
+		GS::Array<API_Guid> elemGuids;
+		ACAPI_Element_GetElemList (API_DrawingID, &elemGuids);
+
+		GS::Array<GS::ObjectState> drawingsArray;
+		for (UIndex i = 0; i < elemGuids.GetSize (); ++i) {
+			API_Element elem {};
+			elem.header.guid = elemGuids[i];
+			if (ACAPI_Element_Get (&elem) == NoError) {
+				GS::ObjectState dState;
+				dState.Add ("guid", APIGuidToString (elem.header.guid));
+				dState.Add ("viewGuid", APIGuidToString (elem.drawing.drawingGuid));
+				dState.Add ("name", GS::UniString (elem.drawing.name));
+				dState.Add ("customNumber", GS::UniString (elem.drawing.customNumber));
+				dState.Add ("posX", elem.drawing.pos.x);
+				dState.Add ("posY", elem.drawing.pos.y);
+				dState.Add ("ratio", elem.drawing.ratio);
+				dState.Add ("angle", elem.drawing.angle);
+				dState.Add ("drawingScale", elem.drawing.drawingScale);
+				dState.Add ("anchorPoint", (Int32) elem.drawing.anchorPoint);
+				dState.Add ("isCutWithFrame", elem.drawing.isCutWithFrame);
+				dState.Add ("boundsXMin", elem.drawing.bounds.xMin);
+				dState.Add ("boundsYMin", elem.drawing.bounds.yMin);
+				dState.Add ("boundsXMax", elem.drawing.bounds.xMax);
+				dState.Add ("boundsYMax", elem.drawing.bounds.yMax);
+				drawingsArray.Push (dState);
+			}
+		}
+
+		res.Add ("success", true);
+		res.Add ("count", (Int32) drawingsArray.GetSize ());
+		res.Add ("drawings", drawingsArray);
+		return res;
+	}
+
+	GS::ObjectState DeleteDrawing (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::Array<API_Guid> guidsToDelete;
+		GS::UniString singleGuidStr;
+		if (parameters.Get ("drawingGuid", singleGuidStr) && !singleGuidStr.IsEmpty ()) {
+			guidsToDelete.Push (APIGuidFromString (singleGuidStr.ToCStr ()));
+		}
+		GS::Array<GS::UniString> guidList;
+		if (parameters.Get ("drawingGuids", guidList)) {
+			for (UIndex i = 0; i < guidList.GetSize (); ++i) {
+				guidsToDelete.Push (APIGuidFromString (guidList[i].ToCStr ()));
+			}
+		}
+		if (guidsToDelete.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "Provide drawingGuid or drawingGuids array");
+			return res;
+		}
+
+		DatabaseSwitcher dbSwitch;
+		GS::UniString layoutGuidStr;
+		if (parameters.Get ("layoutGuid", layoutGuidStr) && !layoutGuidStr.IsEmpty ()) {
+			dbSwitch.SwitchTo (APIWind_LayoutID, APIGuidFromString (layoutGuidStr.ToCStr ()));
+		}
+
+		GSErrCode delErr = ACAPI_CallUndoableCommand ("Delete Drawing From Layout", [&] () -> GSErrCode {
+			return ACAPI_Element_Delete (guidsToDelete);
+		});
+
+		res.Add ("success", delErr == NoError);
+		res.Add ("deletedCount", (Int32) guidsToDelete.GetSize ());
+		if (delErr != NoError) {
+			res.Add ("errorCode", (Int32) delErr);
+		}
+		return res;
+	}
+
+	GS::ObjectState ModifyDrawing (const GS::ObjectState& parameters) const
+	{
+		GS::ObjectState res;
+		GS::UniString dGuidStr;
+		if (!parameters.Get ("drawingGuid", dGuidStr) || dGuidStr.IsEmpty ()) {
+			res.Add ("success", false);
+			res.Add ("error", "Missing drawingGuid parameter");
+			return res;
+		}
+
+		API_Guid drawingGuid = APIGuidFromString (dGuidStr.ToCStr ());
+
+		DatabaseSwitcher dbSwitch;
+		GS::UniString layoutGuidStr;
+		if (parameters.Get ("layoutGuid", layoutGuidStr) && !layoutGuidStr.IsEmpty ()) {
+			dbSwitch.SwitchTo (APIWind_LayoutID, APIGuidFromString (layoutGuidStr.ToCStr ()));
+		}
+
+		GSErrCode chgErr = ACAPI_CallUndoableCommand ("Modify Drawing On Layout", [&] () -> GSErrCode {
+			API_Element elem {};
+			elem.header.guid = drawingGuid;
+			GSErrCode gErr = ACAPI_Element_Get (&elem);
+			if (gErr != NoError) {
+				return gErr;
+			}
+
+			API_Element mask {};
+			ACAPI_ELEMENT_MASK_CLEAR (mask);
+			API_ElementMemo memo {};
+			UInt64 memoMask = 0;
+
+			if (parameters.Contains ("posX") || parameters.Contains ("posY")) {
+				if (parameters.Contains ("posX")) parameters.Get ("posX", elem.drawing.pos.x);
+				if (parameters.Contains ("posY")) parameters.Get ("posY", elem.drawing.pos.y);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, pos);
+			}
+			if (parameters.Contains ("ratio")) {
+				parameters.Get ("ratio", elem.drawing.ratio);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, ratio);
+			}
+			if (parameters.Contains ("angle")) {
+				parameters.Get ("angle", elem.drawing.angle);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, angle);
+			} else if (parameters.Contains ("angleDeg")) {
+				double deg = 0.0;
+				parameters.Get ("angleDeg", deg);
+				elem.drawing.angle = deg * BK_PI / 180.0;
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, angle);
+			}
+			if (parameters.Contains ("anchorPoint")) {
+				Int32 anc = (Int32) elem.drawing.anchorPoint;
+				parameters.Get ("anchorPoint", anc);
+				elem.drawing.anchorPoint = (API_AnchorID) anc;
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, anchorPoint);
+			}
+			GS::UniString newName;
+			if (parameters.Get ("name", newName) && !newName.IsEmpty ()) {
+				elem.drawing.nameType = APIName_CustomName;
+				CopyUniToCharBuf (elem.drawing.name, newName);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, name);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, nameType);
+			}
+			GS::UniString newCustNum;
+			if (parameters.Get ("customNumber", newCustNum) && !newCustNum.IsEmpty ()) {
+				elem.drawing.numberingType = APINumbering_CustomNum;
+				CopyUniToCharBuf (elem.drawing.customNumber, newCustNum);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, customNumber);
+				ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, numberingType);
+			}
+
+			GS::Array<GS::ObjectState> cropPts;
+			if (parameters.Get ("cropPolygon", cropPts) && cropPts.GetSize () >= 3) {
+				if (PopulatePolygonInMemo (cropPts, elem.drawing.poly, memo, nullptr, nullptr, true)) {
+					elem.drawing.isCutWithFrame = true;
+					ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, isCutWithFrame);
+					ACAPI_ELEMENT_MASK_SET (mask, API_DrawingType, poly);
+					memoMask = APIMemoMask_Polygon;
+				}
+			}
+
+			GSErrCode resErr = ACAPI_Element_Change (&elem, &mask, memoMask != 0 ? &memo : nullptr, memoMask, true);
+			ACAPI_DisposeElemMemoHdls (&memo);
+			return resErr;
+		});
+
+		res.Add ("success", chgErr == NoError);
+		res.Add ("drawingGuid", dGuidStr);
+		if (chgErr != NoError) {
+			res.Add ("errorCode", (Int32) chgErr);
+		}
+		return res;
+	}
+};
+
+// =============================================================================
+// 11. SetFloorPlanCutPlane Command
 // =============================================================================
 
 class SetFloorPlanCutPlaneCommand : public BimKernelBaseCommand {
@@ -890,7 +1588,7 @@ public:
 	virtual GS::ObjectState Execute (const GS::ObjectState& parameters, GS::ProcessControl& /*processControl*/) const override
 	{
 		GS::ObjectState res;
-		double cutLevel = 3.20;
+		double cutLevel = 1.50;
 		parameters.Get ("cutLevel", cutLevel);
 
 		API_FloorPlanCutDefinition cutDef {};
@@ -916,7 +1614,7 @@ public:
 };
 
 // =============================================================================
-// 11. SolidElementOperations Command (SEO Boolean Link / Unlink)
+// 12. SolidElementOperations Command (SEO Boolean Link / Unlink)
 // =============================================================================
 
 class SolidElementOperationsCommand : public BimKernelBaseCommand {
@@ -947,9 +1645,9 @@ public:
 		parameters.Get ("operation", opStr);
 
 		API_SolidOperationID solidOp = APISolid_SubstUp;
-		if (opStr == "substract") solidOp = APISolid_Substract;
-		else if (opStr == "substract_upward") solidOp = APISolid_SubstUp;
-		else if (opStr == "substract_downward") solidOp = APISolid_SubstDown;
+		if (opStr == "substract" || opStr == "subtract") solidOp = APISolid_Substract;
+		else if (opStr == "substract_upward" || opStr == "subtract_upward") solidOp = APISolid_SubstUp;
+		else if (opStr == "substract_downward" || opStr == "subtract_downward") solidOp = APISolid_SubstDown;
 		else if (opStr == "intersect") solidOp = APISolid_Intersect;
 		else if (opStr == "add") solidOp = APISolid_Add;
 
@@ -988,7 +1686,7 @@ public:
 };
 
 // =============================================================================
-// 12. ModifyElementsGeometry Command (Transform / Edit / Set Coordinates & ID)
+// 13. ModifyElementsGeometry Command (Fixed Slab Mask + Column/Beam Segments + Mirror/Resize)
 // =============================================================================
 
 class ModifyElementsGeometryCommand : public BimKernelBaseCommand {
@@ -1002,7 +1700,7 @@ public:
 	{
 		GS::ObjectState res;
 
-		// Option A: Batch transform via ACAPI_Element_Edit (drag, elevate, rotate)
+		// Option A: Batch transform via ACAPI_Element_Edit (drag, elevate, rotate, mirror, resize)
 		GS::UniString editAction;
 		if (parameters.Get ("editAction", editAction) && !editAction.IsEmpty ()) {
 			GS::Array<GS::UniString> elemGuids;
@@ -1038,10 +1736,28 @@ public:
 				parameters.Get ("originX", ox);
 				parameters.Get ("originY", oy);
 				parameters.Get ("angleDeg", angleDeg);
-				double rad = angleDeg * 3.14159265358979323846 / 180.0;
+				double rad = angleDeg * BK_PI / 180.0;
 				editPars.origC = { ox, oy };
 				editPars.begC = { ox + 1.0, oy, 0.0 };
 				editPars.endC = { ox + std::cos (rad), oy + std::sin (rad), dz };
+			} else if (editAction == "mirror") {
+				editPars.typeID = APIEdit_Mirror;
+				double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 1.0;
+				parameters.Get ("axisBegX", x1);
+				parameters.Get ("axisBegY", y1);
+				parameters.Get ("axisEndX", x2);
+				parameters.Get ("axisEndY", y2);
+				editPars.begC = { x1, y1, 0.0 };
+				editPars.endC = { x2, y2, 0.0 };
+			} else if (editAction == "scale" || editAction == "resize") {
+				editPars.typeID = APIEdit_Resize;
+				double ox = 0.0, oy = 0.0, factor = 1.0;
+				parameters.Get ("originX", ox);
+				parameters.Get ("originY", oy);
+				parameters.Get ("scaleFactor", factor);
+				editPars.origC = { ox, oy };
+				editPars.begC = { ox + 1.0, oy, 0.0 };
+				editPars.endC = { ox + factor, oy, 0.0 };
 			} else {
 				editPars.typeID = APIEdit_Drag;
 			}
@@ -1078,7 +1794,6 @@ public:
 				}
 				API_Guid elemGuid = APIGuidFromString (guidStr.ToCStr ());
 
-				// Optional Element ID rename
 				GS::UniString newElemId;
 				if (mod.Get ("elemId", newElemId) && !newElemId.IsEmpty ()) {
 					ACAPI_Element_ChangeElementInfoString (&elemGuid, &newElemId);
@@ -1092,6 +1807,8 @@ public:
 
 				API_Element mask {};
 				ACAPI_ELEMENT_MASK_CLEAR (mask);
+				API_ElementMemo memo {};
+				UInt64 memoMask = 0;
 				bool hasChanges = false;
 
 				Int32 floorInd = 0;
@@ -1141,6 +1858,13 @@ public:
 						ACAPI_ELEMENT_MASK_SET (mask, API_WallType, thickness);
 						hasChanges = true;
 					}
+					if (mod.Contains ("arcAngleDeg")) {
+						double deg = 0.0;
+						mod.Get ("arcAngleDeg", deg);
+						element.wall.angle = deg * BK_PI / 180.0;
+						ACAPI_ELEMENT_MASK_SET (mask, API_WallType, angle);
+						hasChanges = true;
+					}
 					GS::UniString bmatStr;
 					if (mod.Get ("buildingMaterial", bmatStr) && !bmatStr.IsEmpty ()) {
 						API_AttributeIndex bmIdx = FindBuildingMaterial (bmatStr);
@@ -1160,6 +1884,17 @@ public:
 							element.wall.composite = cIdx;
 							ACAPI_ELEMENT_MASK_SET (mask, API_WallType, modelElemStructureType);
 							ACAPI_ELEMENT_MASK_SET (mask, API_WallType, composite);
+							hasChanges = true;
+						}
+					}
+					GS::UniString profStr;
+					if (mod.Get ("profileName", profStr) && !profStr.IsEmpty ()) {
+						API_AttributeIndex pIdx = FindComplexProfile (profStr);
+						if (pIdx != APIInvalidAttributeIndex) {
+							element.wall.modelElemStructureType = API_ProfileStructure;
+							element.wall.profileAttr = pIdx;
+							ACAPI_ELEMENT_MASK_SET (mask, API_WallType, modelElemStructureType);
+							ACAPI_ELEMENT_MASK_SET (mask, API_WallType, profileAttr);
 							hasChanges = true;
 						}
 					}
@@ -1193,6 +1928,15 @@ public:
 						ACAPI_ELEMENT_MASK_SET (mask, API_ColumnType, relativeTopStory);
 						hasChanges = true;
 					}
+					if (mod.Contains ("width") || mod.Contains ("depth") || mod.Contains ("segmentHeight") ||
+						mod.Contains ("isCircular") || mod.Contains ("buildingMaterial") || mod.Contains ("profileName")) {
+						if (ACAPI_Element_GetMemo (elemGuid, &memo, APIMemoMask_ColumnSegment) == NoError && memo.columnSegments != nullptr) {
+							if (ApplyAssemblySegmentSpec (mod, memo.columnSegments[0].assemblySegmentData)) {
+								memoMask |= APIMemoMask_ColumnSegment;
+								hasChanges = true;
+							}
+						}
+					}
 				} else if (element.header.type == API_BeamID) {
 					if (mod.Contains ("begX") && mod.Contains ("begY")) {
 						mod.Get ("begX", element.beam.begC.x);
@@ -1215,6 +1959,15 @@ public:
 						mod.Get ("offset", element.beam.offset);
 						ACAPI_ELEMENT_MASK_SET (mask, API_BeamType, offset);
 						hasChanges = true;
+					}
+					if (mod.Contains ("width") || mod.Contains ("depth") || mod.Contains ("segmentHeight") ||
+						mod.Contains ("isCircular") || mod.Contains ("buildingMaterial") || mod.Contains ("profileName")) {
+						if (ACAPI_Element_GetMemo (elemGuid, &memo, APIMemoMask_BeamSegment) == NoError && memo.beamSegments != nullptr) {
+							if (ApplyAssemblySegmentSpec (mod, memo.beamSegments[0].assemblySegmentData)) {
+								memoMask |= APIMemoMask_BeamSegment;
+								hasChanges = true;
+							}
+						}
 					}
 				} else if (element.header.type == API_SlabID) {
 					if (mod.Contains ("level")) {
@@ -1244,8 +1997,16 @@ public:
 						if (cIdx != APIInvalidAttributeIndex) {
 							element.slab.modelElemStructureType = API_CompositeStructure;
 							element.slab.composite = cIdx;
-							ACAPI_ELEMENT_MASK_SET (mask, API_WallType, modelElemStructureType);
+							// Fixed B1 bug: API_SlabType instead of API_WallType!
+							ACAPI_ELEMENT_MASK_SET (mask, API_SlabType, modelElemStructureType);
 							ACAPI_ELEMENT_MASK_SET (mask, API_SlabType, composite);
+							hasChanges = true;
+						}
+					}
+					if (mod.Contains ("polygon") || mod.Contains ("holes")) {
+						if (PopulatePolygonFromSpec (mod, element.slab.poly, memo, true)) {
+							ACAPI_ELEMENT_MASK_SET (mask, API_SlabType, poly);
+							memoMask |= APIMemoMask_Polygon;
 							hasChanges = true;
 						}
 					}
@@ -1255,7 +2016,7 @@ public:
 						ACAPI_ELEMENT_MASK_SET (mask, API_SlabType, pen);
 						hasChanges = true;
 					}
-				} else if (element.header.type == API_ObjectID) {
+				} else if (element.header.type == API_ObjectID || element.header.type == API_LampID) {
 					if (mod.Contains ("posX") && mod.Contains ("posY")) {
 						mod.Get ("posX", element.object.pos.x);
 						mod.Get ("posY", element.object.pos.y);
@@ -1269,6 +2030,12 @@ public:
 					}
 					if (mod.Contains ("angle")) {
 						mod.Get ("angle", element.object.angle);
+						ACAPI_ELEMENT_MASK_SET (mask, API_ObjectType, angle);
+						hasChanges = true;
+					} else if (mod.Contains ("angleDeg")) {
+						double deg = 0.0;
+						mod.Get ("angleDeg", deg);
+						element.object.angle = deg * BK_PI / 180.0;
 						ACAPI_ELEMENT_MASK_SET (mask, API_ObjectType, angle);
 						hasChanges = true;
 					}
@@ -1343,7 +2110,7 @@ public:
 				}
 
 				if (hasChanges) {
-					GSErrCode chgErr = ACAPI_Element_Change (&element, &mask, nullptr, 0, true);
+					GSErrCode chgErr = ACAPI_Element_Change (&element, &mask, memoMask != 0 ? &memo : nullptr, memoMask, true);
 					if (chgErr == NoError) {
 						modifiedCount++;
 					} else {
@@ -1352,6 +2119,7 @@ public:
 				} else if (!newElemId.IsEmpty ()) {
 					modifiedCount++;
 				}
+				ACAPI_DisposeElemMemoHdls (&memo);
 			}
 			return NoError;
 		});
@@ -1366,68 +2134,11 @@ public:
 };
 
 // =============================================================================
-// 13. CreateNativeElements Command (Wall, Column, Beam, Door, Window, Object, Slab, Mesh, Zone)
+// 14. CreateNativeElements Command (v4.0.0 — Full Parametric Support)
+//     Supports Wall, Column (width/depth/circular/profile), Beam (width/depth/profile),
+//     Door/Window/Object/Lamp (libPartName + inline gdlParams),
+//     Slab/Roof/Mesh/Zone (outer polygon + holes + curved arcs), Text
 // =============================================================================
-
-static bool PopulatePolygonInMemo (const GS::Array<GS::ObjectState>& polyNodes, API_Polygon& outPoly, API_ElementMemo& memo)
-{
-	if (polyNodes.GetSize () < 3) {
-		return false;
-	}
-
-	GS::Array<API_Coord> pts;
-	for (UIndex p = 0; p < polyNodes.GetSize (); ++p) {
-		API_Coord c { 0.0, 0.0 };
-		polyNodes[p].Get ("x", c.x);
-		polyNodes[p].Get ("y", c.y);
-		pts.Push (c);
-	}
-	// Ensure closed polygon (duplicate first vertex at the end if not already closed)
-	if (std::fabs (pts[0].x - pts[pts.GetSize () - 1].x) > 1e-6 ||
-		std::fabs (pts[0].y - pts[pts.GetSize () - 1].y) > 1e-6) {
-		pts.Push (pts[0]);
-	}
-
-	Int32 nCoords = (Int32) pts.GetSize ();
-	outPoly.nCoords = nCoords;
-	outPoly.nSubPolys = 1;
-	outPoly.nArcs = 0;
-
-	if (memo.coords != nullptr) {
-		BMKillHandle ((GSHandle*) &memo.coords);
-	}
-	if (memo.pends != nullptr) {
-		BMKillHandle ((GSHandle*) &memo.pends);
-	}
-	if (memo.parcs != nullptr) {
-		BMKillHandle ((GSHandle*) &memo.parcs);
-	}
-	if (memo.vertexIDs != nullptr) {
-		BMKillHandle ((GSHandle*) &memo.vertexIDs);
-	}
-	if (memo.edgeIDs != nullptr) {
-		BMKillHandle ((GSHandle*) &memo.edgeIDs);
-	}
-	if (memo.contourIDs != nullptr) {
-		BMKillHandle ((GSHandle*) &memo.contourIDs);
-	}
-
-	memo.coords = (API_Coord**) BMAllocateHandle ((nCoords + 1) * sizeof (API_Coord), ALLOCATE_CLEAR, 0);
-	memo.pends  = (Int32**) BMAllocateHandle (2 * sizeof (Int32), ALLOCATE_CLEAR, 0);
-
-	if (memo.coords == nullptr || memo.pends == nullptr) {
-		return false;
-	}
-
-	(*memo.coords)[0] = { 0.0, 0.0 };
-	for (Int32 k = 0; k < nCoords; ++k) {
-		(*memo.coords)[k + 1] = pts[k];
-	}
-	(*memo.pends)[0] = 0;
-	(*memo.pends)[1] = nCoords;
-
-	return true;
-}
 
 class CreateNativeElementsCommand : public BimKernelBaseCommand {
 public:
@@ -1446,6 +2157,13 @@ public:
 			return res;
 		}
 
+		DatabaseSwitcher dbSwitch;
+		if (parameters.Contains ("databaseType") || parameters.Contains ("databaseGuid")) {
+			dbSwitch.SwitchToByParams (parameters);
+		} else {
+			dbSwitch.SwitchTo (APIWind_FloorPlanID);
+		}
+
 		GS::Array<GS::UniString> createdGuids;
 		GSErrCode lastErr = NoError;
 
@@ -1457,7 +2175,6 @@ public:
 
 				API_Element element {};
 				API_ElementMemo memo {};
-				bool hasMemo = false;
 
 				if (typeStr == "Wall") element.header.type = API_WallID;
 				else if (typeStr == "Column") element.header.type = API_ColumnID;
@@ -1465,16 +2182,18 @@ public:
 				else if (typeStr == "Door") element.header.type = API_DoorID;
 				else if (typeStr == "Window") element.header.type = API_WindowID;
 				else if (typeStr == "Object") element.header.type = API_ObjectID;
+				else if (typeStr == "Lamp") element.header.type = API_LampID;
 				else if (typeStr == "Slab") element.header.type = API_SlabID;
 				else if (typeStr == "Mesh") element.header.type = API_MeshID;
 				else if (typeStr == "Zone") element.header.type = API_ZoneID;
+				else if (typeStr == "Text") element.header.type = API_TextID;
+				else if (typeStr == "Roof") element.header.type = API_RoofID;
 				else continue;
 
 				if (ACAPI_Element_GetDefaults (&element, &memo) != NoError) {
 					ACAPI_DisposeElemMemoHdls (&memo);
 					continue;
 				}
-				hasMemo = true;
 
 				Int32 floorInd = 0;
 				if (spec.Get ("floorInd", floorInd)) {
@@ -1482,10 +2201,21 @@ public:
 				}
 
 				GS::UniString layerName;
-				if (spec.Get ("layerName", layerName) && !layerName.IsEmpty ()) {
+				if ((!spec.Get ("layerName", layerName) || layerName.IsEmpty ()) && spec.Contains ("layer")) {
+					spec.Get ("layer", layerName);
+				}
+				if (!layerName.IsEmpty ()) {
 					API_AttributeIndex lIdx = FindOrCreateLayerByName (layerName);
 					if (lIdx != APIInvalidAttributeIndex) {
 						element.header.layer = lIdx;
+					}
+				}
+
+				GS::UniString renStr;
+				if (spec.Get ("renovationStatus", renStr) && !renStr.IsEmpty ()) {
+					API_RenovationStatusType rst = RenovationStatusFromString (renStr);
+					if (rst != API_UndefinedStatus) {
+						element.header.renovationStatus = rst;
 					}
 				}
 
@@ -1505,6 +2235,19 @@ public:
 						spec.Get ("thickness", element.wall.thickness);
 						element.wall.modelElemStructureType = API_BasicStructure;
 					}
+					if (spec.Contains ("arcAngle")) {
+						spec.Get ("arcAngle", element.wall.angle);
+					} else if (spec.Contains ("arcAngleDeg")) {
+						double deg = 0.0;
+						spec.Get ("arcAngleDeg", deg);
+						element.wall.angle = deg * BK_PI / 180.0;
+					}
+					GS::UniString refLoc;
+					if (spec.Get ("referenceLineLocation", refLoc)) {
+						if (refLoc == "Center") element.wall.referenceLineLocation = APIWallRefLine_Center;
+						else if (refLoc == "Inside") element.wall.referenceLineLocation = APIWallRefLine_Inside;
+						else if (refLoc == "Outside") element.wall.referenceLineLocation = APIWallRefLine_Outside;
+					}
 					GS::UniString bmatStr;
 					if (spec.Get ("buildingMaterial", bmatStr) && !bmatStr.IsEmpty ()) {
 						API_AttributeIndex bmIdx = FindBuildingMaterial (bmatStr);
@@ -1521,6 +2264,14 @@ public:
 							element.wall.composite = cIdx;
 						}
 					}
+					GS::UniString profStr;
+					if (spec.Get ("profileName", profStr) && !profStr.IsEmpty ()) {
+						API_AttributeIndex pIdx = FindComplexProfile (profStr);
+						if (pIdx != APIInvalidAttributeIndex) {
+							element.wall.modelElemStructureType = API_ProfileStructure;
+							element.wall.profileAttr = pIdx;
+						}
+					}
 				} else if (typeStr == "Column") {
 					spec.Get ("posX", element.column.origoPos.x);
 					spec.Get ("posY", element.column.origoPos.y);
@@ -1531,6 +2282,13 @@ public:
 						spec.Get ("height", element.column.height);
 						element.column.relativeTopStory = 0;
 					}
+					double rotDeg = 0.0;
+					if (spec.Get ("angleDeg", rotDeg)) {
+						element.column.axisRotationAngle = rotDeg * BK_PI / 180.0;
+					}
+					if (memo.columnSegments != nullptr) {
+						ApplyAssemblySegmentSpec (spec, memo.columnSegments[0].assemblySegmentData);
+					}
 				} else if (typeStr == "Beam") {
 					spec.Get ("begX", element.beam.begC.x);
 					spec.Get ("begY", element.beam.begC.y);
@@ -1539,28 +2297,106 @@ public:
 					if (spec.Contains ("level")) {
 						spec.Get ("level", element.beam.level);
 					}
+					if (spec.Contains ("offset")) {
+						spec.Get ("offset", element.beam.offset);
+					}
+					if (memo.beamSegments != nullptr) {
+						GS::ObjectState segSpec = spec;
+						// Allow 'height' as beam vertical depth alias
+						if (spec.Contains ("height") && !spec.Contains ("depth") && !spec.Contains ("segmentHeight")) {
+							double bh = 0.0;
+							spec.Get ("height", bh);
+							segSpec.Add ("depth", bh);
+						}
+						ApplyAssemblySegmentSpec (segSpec, memo.beamSegments[0].assemblySegmentData);
+					}
 				} else if (typeStr == "Door" || typeStr == "Window") {
+					const bool isDoor = (typeStr == "Door");
+					API_OpeningBaseType& opBase = isDoor ? element.door.openingBase : element.window.openingBase;
+
+					GS::UniString lpName;
+					if (spec.Get ("libPartName", lpName) && !lpName.IsEmpty ()) {
+						Int32 lpIdx = FindLibraryPartByName (lpName);
+						if (lpIdx > 0) {
+							opBase.libInd = lpIdx;
+							RefreshMemoParamsForLibPart (lpIdx, memo);
+						}
+					} else {
+						Int32 explicitInd = 0;
+						if (spec.Get ("libInd", explicitInd) && explicitInd > 0) {
+							opBase.libInd = explicitInd;
+							RefreshMemoParamsForLibPart (explicitInd, memo);
+						}
+					}
+
 					GS::UniString wallGuidStr;
-					spec.Get ("wallGuid", wallGuidStr);
-					double objLoc = 0.5, lower = 0.0, width = 0.90, height = 2.10;
+					if (!spec.Get ("wallGuid", wallGuidStr) || wallGuidStr.IsEmpty ()) {
+						spec.Get ("ownerGuid", wallGuidStr);
+					}
+					double objLoc = 0.5, lower = (isDoor ? 0.0 : 0.90), width = 0.90, height = (isDoor ? 2.10 : 1.20);
 					spec.Get ("objLoc", objLoc);
 					spec.Get ("lower", lower);
 					spec.Get ("width", width);
 					spec.Get ("height", height);
-					if (typeStr == "Door") {
+					opBase.width = width;
+					opBase.height = height;
+
+					// Sync internal Archicad 29/30 GDL opening dimensions so 3D geometry matches width/height exactly
+					if (memo.params != nullptr) {
+						GS::Array<GS::ObjectState> dimSync;
+						const char* wNames[] = { "A", "ac_wallhole_width", "ac_reveal_width", "ac_unit_width" };
+						const char* hNames[] = { "B", "ac_wallhole_height", "ac_reveal_height", "ac_unit_height" };
+						for (const char* wn : wNames) {
+							GS::ObjectState u; u.Add ("name", GS::UniString (wn)); u.Add ("valueNum", width);
+							dimSync.Push (u);
+						}
+						for (const char* hn : hNames) {
+							GS::ObjectState u; u.Add ("name", GS::UniString (hn)); u.Add ("valueNum", height);
+							dimSync.Push (u);
+						}
+						ApplyGDLParamUpdates (memo.params, dimSync);
+					}
+
+					bool oSide = false, refSide = false;
+					if (spec.Get ("oSide", oSide)) opBase.oSide = oSide;
+					if (spec.Get ("refSide", refSide)) opBase.refSide = refSide;
+
+					if (isDoor) {
 						element.door.owner = APIGuidFromString (wallGuidStr.ToCStr ());
 						element.door.objLoc = objLoc;
 						element.door.lower = lower;
-						element.door.openingBase.width = width;
-						element.door.openingBase.height = height;
+						if (spec.Contains ("revealDepthOffset")) {
+							spec.Get ("revealDepthOffset", element.door.revealDepthOffset);
+						}
 					} else {
 						element.window.owner = APIGuidFromString (wallGuidStr.ToCStr ());
 						element.window.objLoc = objLoc;
 						element.window.lower = lower;
-						element.window.openingBase.width = width;
-						element.window.openingBase.height = height;
+						if (spec.Contains ("revealDepthOffset")) {
+							spec.Get ("revealDepthOffset", element.window.revealDepthOffset);
+						}
 					}
-				} else if (typeStr == "Object") {
+
+					GS::Array<GS::ObjectState> gdlUpdates;
+					if (spec.Get ("gdlParams", gdlUpdates) && !gdlUpdates.IsEmpty ()) {
+						ApplyGDLParamUpdates (memo.params, gdlUpdates);
+					}
+				} else if (typeStr == "Object" || typeStr == "Lamp") {
+					GS::UniString lpName;
+					if (spec.Get ("libPartName", lpName) && !lpName.IsEmpty ()) {
+						Int32 lpIdx = FindLibraryPartByName (lpName);
+						if (lpIdx > 0) {
+							element.object.libInd = lpIdx;
+							RefreshMemoParamsForLibPart (lpIdx, memo, &element.object.xRatio, &element.object.yRatio);
+						}
+					} else {
+						Int32 explicitInd = 0;
+						if (spec.Get ("libInd", explicitInd) && explicitInd > 0) {
+							element.object.libInd = explicitInd;
+							RefreshMemoParamsForLibPart (explicitInd, memo, &element.object.xRatio, &element.object.yRatio);
+						}
+					}
+
 					spec.Get ("posX", element.object.pos.x);
 					spec.Get ("posY", element.object.pos.y);
 					if (spec.Contains ("level")) {
@@ -1568,6 +2404,28 @@ public:
 					}
 					if (spec.Contains ("angle")) {
 						spec.Get ("angle", element.object.angle);
+					} else if (spec.Contains ("angleDeg")) {
+						double deg = 0.0;
+						spec.Get ("angleDeg", deg);
+						element.object.angle = deg * BK_PI / 180.0;
+					}
+					double w = 0.0, d = 0.0;
+					if (spec.Get ("width", w) && w > 0.0) {
+						element.object.useXYFixSize = true;
+						element.object.xRatio = w;
+					} else if (spec.Contains ("xRatio")) {
+						spec.Get ("xRatio", element.object.xRatio);
+					}
+					if (spec.Get ("depth", d) && d > 0.0) {
+						element.object.useXYFixSize = true;
+						element.object.yRatio = d;
+					} else if (spec.Contains ("yRatio")) {
+						spec.Get ("yRatio", element.object.yRatio);
+					}
+
+					GS::Array<GS::ObjectState> gdlUpdates;
+					if (spec.Get ("gdlParams", gdlUpdates) && !gdlUpdates.IsEmpty ()) {
+						ApplyGDLParamUpdates (memo.params, gdlUpdates);
 					}
 				} else if (typeStr == "Slab") {
 					if (spec.Contains ("level")) {
@@ -1593,10 +2451,62 @@ public:
 							element.slab.composite = cIdx;
 						}
 					}
-					GS::Array<GS::ObjectState> polyNodes;
-					if (spec.Get ("polygon", polyNodes)) {
-						PopulatePolygonInMemo (polyNodes, element.slab.poly, memo);
+					PopulatePolygonFromSpec (spec, element.slab.poly, memo, true);
+				} else if (typeStr == "Roof") {
+					element.roof.roofClass = API_PlaneRoofID;
+					if (spec.Contains ("level")) {
+						spec.Get ("level", element.roof.shellBase.level);
 					}
+					if (spec.Contains ("thickness")) {
+						double thick = 0.05;
+						spec.Get ("thickness", thick);
+						element.roof.shellBase.thickness = thick;
+					}
+					double angleRad = 0.09966865;
+					if (spec.Contains ("angleDeg")) {
+						double deg = 5.710593;
+						spec.Get ("angleDeg", deg);
+						angleRad = deg * (BK_PI / 180.0);
+					} else if (spec.Contains ("slopePercent")) {
+						double pct = 10.0;
+						spec.Get ("slopePercent", pct);
+						angleRad = std::atan (pct / 100.0);
+					} else if (spec.Contains ("angle")) {
+						spec.Get ("angle", angleRad);
+					}
+					element.roof.u.planeRoof.angle = angleRad;
+
+					API_Coord c1 { 0.0, 0.0 }, c2 { 1.0, 0.0 };
+					spec.Get ("baseLineBegX", c1.x);
+					spec.Get ("baseLineBegY", c1.y);
+					spec.Get ("baseLineEndX", c2.x);
+					spec.Get ("baseLineEndY", c2.y);
+					element.roof.u.planeRoof.baseLine.c1 = c1;
+					element.roof.u.planeRoof.baseLine.c2 = c2;
+
+					bool posSign = true;
+					if (spec.Contains ("posSign")) {
+						spec.Get ("posSign", posSign);
+					}
+					element.roof.u.planeRoof.posSign = posSign;
+
+					GS::UniString bmatStr;
+					if (spec.Get ("buildingMaterial", bmatStr) && !bmatStr.IsEmpty ()) {
+						API_AttributeIndex bmIdx = FindBuildingMaterial (bmatStr);
+						if (bmIdx != APIInvalidAttributeIndex) {
+							element.roof.shellBase.modelElemStructureType = API_BasicStructure;
+							element.roof.shellBase.buildingMaterial = bmIdx;
+						}
+					}
+					GS::UniString compStr;
+					if (spec.Get ("composite", compStr) && !compStr.IsEmpty ()) {
+						API_AttributeIndex cIdx = FindComposite (compStr);
+						if (cIdx != APIInvalidAttributeIndex) {
+							element.roof.shellBase.modelElemStructureType = API_CompositeStructure;
+							element.roof.shellBase.composite = cIdx;
+						}
+					}
+					PopulatePolygonFromSpec (spec, element.roof.u.planeRoof.poly, memo, true);
 				} else if (typeStr == "Mesh") {
 					if (spec.Contains ("level")) {
 						spec.Get ("level", element.mesh.level);
@@ -1612,28 +2522,35 @@ public:
 						}
 					}
 					GS::Array<GS::ObjectState> polyNodes;
-					if (spec.Get ("polygon", polyNodes) && PopulatePolygonInMemo (polyNodes, element.mesh.poly, memo)) {
+					spec.Get ("polygon", polyNodes);
+					if (PopulatePolygonFromSpec (spec, element.mesh.poly, memo, true)) {
 						Int32 nCoords = element.mesh.poly.nCoords;
 						if (memo.meshPolyZ != nullptr) {
 							BMKillHandle ((GSHandle*) &memo.meshPolyZ);
 						}
 						memo.meshPolyZ = (double**) BMAllocateHandle ((nCoords + 1) * sizeof (double), ALLOCATE_CLEAR, 0);
 						if (memo.meshPolyZ != nullptr) {
-							for (UIndex p = 0; p < polyNodes.GetSize () && (Int32) p < nCoords; ++p) {
+							Int32 outerEnd = (memo.pends != nullptr) ? (*memo.pends)[1] : nCoords;
+							for (UIndex p = 0; p < polyNodes.GetSize () && (Int32) (p + 1) <= outerEnd; ++p) {
 								double zVal = 0.0;
 								polyNodes[p].Get ("z", zVal);
 								(*memo.meshPolyZ)[p + 1] = zVal;
 							}
-							(*memo.meshPolyZ)[nCoords] = (*memo.meshPolyZ)[1];
+							if (outerEnd >= 1 && outerEnd <= nCoords) {
+								(*memo.meshPolyZ)[outerEnd] = (*memo.meshPolyZ)[1];
+							}
 						}
 					}
 				} else if (typeStr == "Zone") {
 					GS::UniString roomName, roomNo;
 					if (spec.Get ("roomName", roomName) && !roomName.IsEmpty ()) {
-						GS::ucsncpy (element.zone.roomName, roomName.ToUStr (), API_UniLongNameLen - 1);
+						CopyUniToUCharBuf (element.zone.roomName, roomName);
 					}
-					if (spec.Get ("roomNo", roomNo) && !roomNo.IsEmpty ()) {
-						GS::ucsncpy (element.zone.roomNoStr, roomNo.ToUStr (), 31);
+					if ((!spec.Get ("roomNo", roomNo) || roomNo.IsEmpty ()) && spec.Contains ("roomNoStr")) {
+						spec.Get ("roomNoStr", roomNo);
+					}
+					if (!roomNo.IsEmpty ()) {
+						CopyUniToUCharBuf (element.zone.roomNoStr, roomNo);
 					}
 					if (spec.Contains ("level")) {
 						spec.Get ("level", element.zone.roomBaseLev);
@@ -1644,7 +2561,8 @@ public:
 					}
 					element.zone.manual = true;
 					GS::Array<GS::ObjectState> polyNodes;
-					if (spec.Get ("polygon", polyNodes) && PopulatePolygonInMemo (polyNodes, element.zone.poly, memo)) {
+					spec.Get ("polygon", polyNodes);
+					if (PopulatePolygonFromSpec (spec, element.zone.poly, memo, true) && !polyNodes.IsEmpty ()) {
 						double sumX = 0.0, sumY = 0.0;
 						for (UIndex p = 0; p < polyNodes.GetSize (); ++p) {
 							double px = 0.0, py = 0.0;
@@ -1660,12 +2578,65 @@ public:
 						spec.Get ("posX", element.zone.pos.x);
 						spec.Get ("posY", element.zone.pos.y);
 					}
+					Int32 catIdx = 0;
+					if (spec.Get ("catInd", catIdx) && catIdx > 0) {
+						element.zone.catInd = ACAPI_CreateAttributeIndex (catIdx);
+					}
+					Int32 bgPen = 0;
+					if (spec.Get ("floorFillBGPen", bgPen)) {
+						element.zone.floorFillBGPen = (short) bgPen;
+						element.zone.useFloorFill = true;
+					}
+					Int32 fgPen = 0;
+					if (spec.Get ("floorFillPen", fgPen)) {
+						element.zone.floorFillPen = (short) fgPen;
+						element.zone.useFloorFill = true;
+					}
+				} else if (typeStr == "Text") {
+					GS::UniString content;
+					if (spec.Get ("content", content) && !content.IsEmpty ()) {
+						if (memo.textContent != nullptr) {
+							delete memo.textContent;
+						}
+						memo.textContent = new GS::UniString (content);
+					}
+					double posX = 0.0, posY = 0.0;
+					spec.Get ("posX", posX);
+					spec.Get ("posY", posY);
+					element.text.loc = { posX, posY };
+					double size = 2.5;
+					if (spec.Get ("size", size)) {
+						element.text.size = size;
+					}
+					Int32 pen = 1;
+					if (spec.Get ("pen", pen)) {
+						element.text.pen = (short) pen;
+					}
+					element.text.anchor = APIAnc_MM;
+					element.text.just = APIJust_Center;
+					element.text.nonBreaking = true;
+					bool frame = false;
+					if (spec.Get ("frame", frame)) {
+						element.text.usedContour = frame;
+						if (frame) {
+							Int32 framePen = 1;
+							spec.Get ("framePen", framePen);
+							element.text.contourPen = (short) framePen;
+						}
+					}
+					bool fill = false;
+					if (spec.Get ("fill", fill)) {
+						element.text.usedFill = fill;
+						if (fill) {
+							Int32 fillPen = 19;
+							spec.Get ("fillPen", fillPen);
+							element.text.fillPen = (short) fillPen;
+						}
+					}
 				}
 
-				GSErrCode crErr = ACAPI_Element_Create (&element, hasMemo ? &memo : nullptr);
-				if (hasMemo) {
-					ACAPI_DisposeElemMemoHdls (&memo);
-				}
+				GSErrCode crErr = ACAPI_Element_Create (&element, &memo);
+				ACAPI_DisposeElemMemoHdls (&memo);
 
 				if (crErr == NoError) {
 					createdGuids.Push (APIGuidToString (element.header.guid));
@@ -1691,7 +2662,7 @@ public:
 };
 
 // =============================================================================
-// 14. GetSetGDLParameters Command (Inspect & Modify GDL AddPars & Scripts)
+// 15. GetSetGDLParameters Command (Works on Object, Lamp, Door, Window, Skylight, Zone)
 // =============================================================================
 
 class GetSetGDLParametersCommand : public BimKernelBaseCommand {
@@ -1729,26 +2700,38 @@ public:
 		if (action == "get") {
 			API_Element elem {};
 			elem.header.guid = elemGuid;
-			if (ACAPI_Element_Get (&elem) == NoError && elem.header.type == API_ObjectID) {
-				res.Add ("libInd", elem.object.libInd);
-				res.Add ("posX", elem.object.pos.x);
-				res.Add ("posY", elem.object.pos.y);
-				res.Add ("level", elem.object.level);
-				res.Add ("angle", elem.object.angle);
-				res.Add ("xRatio", elem.object.xRatio);
-				res.Add ("yRatio", elem.object.yRatio);
-				res.Add ("useXYFixSize", elem.object.useXYFixSize);
-
-				API_LibPartSection sect {};
-				sect.sectType = API_Sect3DScript;
-				GS::UniString script3D;
-				if (ACAPI_LibraryPart_GetSection (elem.object.libInd, &sect, nullptr, &script3D) == NoError) {
-					res.Add ("script3D", script3D);
+			if (ACAPI_Element_Get (&elem) == NoError) {
+				Int32 libInd = 0;
+				if (elem.header.type == API_ObjectID || elem.header.type == API_LampID) {
+					libInd = elem.object.libInd;
+					res.Add ("posX", elem.object.pos.x);
+					res.Add ("posY", elem.object.pos.y);
+					res.Add ("level", elem.object.level);
+					res.Add ("angle", elem.object.angle);
+					res.Add ("xRatio", elem.object.xRatio);
+					res.Add ("yRatio", elem.object.yRatio);
+					res.Add ("useXYFixSize", elem.object.useXYFixSize);
+				} else if (elem.header.type == API_DoorID) {
+					libInd = elem.door.openingBase.libInd;
+				} else if (elem.header.type == API_WindowID) {
+					libInd = elem.window.openingBase.libInd;
+				} else if (elem.header.type == API_SkylightID) {
+					libInd = elem.skylight.openingBase.libInd;
 				}
-				sect.sectType = API_Sect2DScript;
-				GS::UniString script2D;
-				if (ACAPI_LibraryPart_GetSection (elem.object.libInd, &sect, nullptr, &script2D) == NoError) {
-					res.Add ("script2D", script2D);
+				if (libInd > 0) {
+					res.Add ("libInd", libInd);
+					res.Add ("libPartName", GetLibraryPartNameByIndex (libInd));
+					API_LibPartSection sect {};
+					sect.sectType = API_Sect3DScript;
+					GS::UniString script3D;
+					if (ACAPI_LibraryPart_GetSection (libInd, &sect, nullptr, &script3D) == NoError) {
+						res.Add ("script3D", script3D);
+					}
+					sect.sectType = API_Sect2DScript;
+					GS::UniString script2D;
+					if (ACAPI_LibraryPart_GetSection (libInd, &sect, nullptr, &script2D) == NoError) {
+						res.Add ("script2D", script2D);
+					}
 				}
 			}
 			GS::Array<GS::ObjectState> paramList;
@@ -1759,8 +2742,13 @@ public:
 				}
 				GS::ObjectState pState;
 				pState.Add ("name", GS::UniString (par.name));
+				pState.Add ("desc", GS::UniString (par.uDescname));
 				pState.Add ("typeID", (Int32) par.typeID);
-				if (par.typeID == APIParT_CString || par.typeID == APIParT_Title) {
+				pState.Add ("type", GdlParamTypeToString (par.typeID, par.typeMod));
+				pState.Add ("isArray", par.typeMod == API_ParArray);
+				if (par.typeMod == API_ParArray) {
+					// Do not read union .real or .uStr on array handles
+				} else if (par.typeID == APIParT_CString || par.typeID == APIParT_Title) {
 					pState.Add ("valueStr", GS::UniString (par.value.uStr));
 				} else {
 					pState.Add ("valueNum", par.value.real);
@@ -1778,9 +2766,9 @@ public:
 			ACAPI_DisposeElemMemoHdls (&memo);
 			API_Element elem {};
 			elem.header.guid = elemGuid;
-			if (ACAPI_Element_Get (&elem) != NoError || elem.header.type != API_ObjectID) {
+			if (ACAPI_Element_Get (&elem) != NoError || (elem.header.type != API_ObjectID && elem.header.type != API_LampID)) {
 				res.Add ("success", false);
-				res.Add ("error", "Element is not an API_ObjectID");
+				res.Add ("error", "Element is not an API_ObjectID / API_LampID");
 				return res;
 			}
 			GS::UniString new3D, new2D;
@@ -1813,32 +2801,7 @@ public:
 				return res;
 			}
 
-			Int32 updatedCount = 0;
-			for (UIndex u = 0; u < updates.GetSize (); ++u) {
-				GS::UniString targetName;
-				if (!updates[u].Get ("name", targetName) || targetName.IsEmpty ()) {
-					continue;
-				}
-				for (GSSize i = 0; i < numParams; ++i) {
-					API_AddParType& par = (*memo.params)[i];
-					if (GS::UniString (par.name) == targetName) {
-						if (par.typeID == APIParT_CString || par.typeID == APIParT_Title) {
-							GS::UniString newStr;
-							if (updates[u].Get ("valueStr", newStr)) {
-								GS::ucsncpy (par.value.uStr, newStr.ToUStr (), API_UAddParStrLen - 1);
-								updatedCount++;
-							}
-						} else {
-							double newNum = 0.0;
-							if (updates[u].Get ("valueNum", newNum)) {
-								par.value.real = newNum;
-								updatedCount++;
-							}
-						}
-						break;
-					}
-				}
-			}
+			Int32 updatedCount = ApplyGDLParamUpdates (memo.params, updates);
 
 			GSErrCode chgErr = ACAPI_CallUndoableCommand ("Modify GDL Parameters", [&] () -> GSErrCode {
 				return ACAPI_Element_ChangeMemo (elemGuid, APIMemoMask_AddPars, &memo);
@@ -1861,7 +2824,7 @@ public:
 };
 
 // =============================================================================
-// 15. DatabaseAndViewControl Command (rebuild, redraw, save, saveAs)
+// 16. DatabaseAndViewControl Command (rebuild, redraw, save, saveAs, switchWindow)
 // =============================================================================
 
 class DatabaseAndViewControlCommand : public BimKernelBaseCommand {
@@ -1897,9 +2860,17 @@ public:
 			} else {
 				err = APIERR_BADPARS;
 			}
+		} else if (action == "switchDatabase") {
+			DatabaseSwitcher dbSwitch;
+			if (dbSwitch.SwitchToByParams (parameters)) {
+				dbSwitch.CancelRestore ();
+				err = NoError;
+			} else {
+				err = APIERR_BADDATABASE;
+			}
 		} else {
 			res.Add ("success", false);
-			res.Add ("error", "Unsupported action: use 'rebuild', 'redraw', 'save', or 'saveAs'");
+			res.Add ("error", "Unsupported action: use 'rebuild', 'redraw', 'save', 'saveAs', or 'switchDatabase'");
 			return res;
 		}
 
@@ -1913,7 +2884,7 @@ public:
 };
 
 // =============================================================================
-// 16. ModifyBuildingMaterials Command (list, modify, create)
+// 17. ModifyBuildingMaterials Command (list, modify, create)
 // =============================================================================
 
 class ModifyBuildingMaterialsCommand : public BimKernelBaseCommand {
@@ -2024,16 +2995,9 @@ public:
 
 			GS::UniString fillNameOrGuid;
 			if (item.Get ("cutFill", fillNameOrGuid) && !fillNameOrGuid.IsEmpty ()) {
-				API_Attr_Head fillHead {};
-				fillHead.typeID = API_FilltypeID;
-				API_Guid fGuid = APIGuidFromString (fillNameOrGuid.ToCStr ());
-				if (fGuid != APINULLGuid) {
-					fillHead.guid = fGuid;
-				} else {
-					fillHead.uniStringNamePtr = &fillNameOrGuid;
-				}
-				if (ACAPI_Attribute_Search (&fillHead) == NoError) {
-					attr.buildingMaterial.cutFill = fillHead.index;
+				API_AttributeIndex fIdx = FindFillType (fillNameOrGuid);
+				if (fIdx != APIInvalidAttributeIndex) {
+					attr.buildingMaterial.cutFill = fIdx;
 					changed = true;
 				}
 			}
@@ -2067,7 +3031,7 @@ public:
 };
 
 // =============================================================================
-// 17. ManageComposites Command (list, create, modify API_CompWallID skins)
+// 18. ManageComposites Command (list, create, modify API_CompWallID skins)
 // =============================================================================
 
 class ManageCompositesCommand : public BimKernelBaseCommand {
@@ -2225,7 +3189,7 @@ public:
 };
 
 // =============================================================================
-// 18. ManageSurfaces Command (list, create, modify API_MaterialID 3D surfaces)
+// 19. ManageSurfaces Command (list, create, modify API_MaterialID 3D surfaces)
 // =============================================================================
 
 class ManageSurfacesCommand : public BimKernelBaseCommand {
@@ -2329,6 +3293,14 @@ public:
 			if (item.Get ("diffusePc", val)) attr.material.diffusePc = (short) val;
 			if (item.Get ("specularPc", val)) attr.material.specularPc = (short) val;
 
+			GS::UniString fillStr;
+			if (item.Get ("fillName", fillStr) && !fillStr.IsEmpty ()) {
+				API_AttributeIndex fIdx = FindFillType (fillStr);
+				if (fIdx != APIInvalidAttributeIndex) {
+					attr.material.ifill = fIdx;
+				}
+			}
+
 			GSErrCode err = exists ? ACAPI_Attribute_Modify (&attr, nullptr) : ACAPI_Attribute_Create (&attr, nullptr);
 			if (attr.material.texture.fileLoc != nullptr) {
 				delete attr.material.texture.fileLoc;
@@ -2351,7 +3323,7 @@ public:
 };
 
 // =============================================================================
-// 19. ManageStories Command (list, setHeight, setElevation, rename, insAbove, insBelow, delete, goTo)
+// 20. ManageStories Command (list, setHeight, setElevation, rename, insAbove, insBelow, delete, goTo)
 // =============================================================================
 
 class ManageStoriesCommand : public BimKernelBaseCommand {
@@ -2417,7 +3389,7 @@ public:
 			parameters.Get ("height", storyCmd.height);
 			GS::UniString sName;
 			if (parameters.Get ("name", sName)) {
-				GS::ucsncpy (storyCmd.uName, sName.ToUStr (), API_UniLongNameLen - 1);
+				CopyUniToUCharBuf (storyCmd.uName, sName);
 			}
 		} else if (action == "insBelow") {
 			storyCmd.action = APIStory_InsBelow;
@@ -2425,7 +3397,7 @@ public:
 			parameters.Get ("height", storyCmd.height);
 			GS::UniString sName;
 			if (parameters.Get ("name", sName)) {
-				GS::ucsncpy (storyCmd.uName, sName.ToUStr (), API_UniLongNameLen - 1);
+				CopyUniToUCharBuf (storyCmd.uName, sName);
 			}
 		} else if (action == "setHeight") {
 			storyCmd.action = APIStory_SetHeight;
@@ -2437,7 +3409,7 @@ public:
 			storyCmd.action = APIStory_Rename;
 			GS::UniString sName;
 			if (parameters.Get ("name", sName)) {
-				GS::ucsncpy (storyCmd.uName, sName.ToUStr (), API_UniLongNameLen - 1);
+				CopyUniToUCharBuf (storyCmd.uName, sName);
 			}
 		} else {
 			res.Add ("success", false);
@@ -2457,33 +3429,8 @@ public:
 };
 
 // =============================================================================
-// 20. InspectElements Command (Kernel Batch Telemetry & 3D Bounding Box Inspector)
+// 21. InspectElements Command (v4.0.0 — Full 38-Type Telemetry, Segments, Polygons)
 // =============================================================================
-
-static GS::UniString ElemTypeToString (const API_ElemType& type)
-{
-	switch (type.typeID) {
-		case API_WallID: return "Wall";
-		case API_ColumnID: return "Column";
-		case API_BeamID: return "Beam";
-		case API_WindowID: return "Window";
-		case API_DoorID: return "Door";
-		case API_ObjectID: return "Object";
-		case API_LampID: return "Lamp";
-		case API_SlabID: return "Slab";
-		case API_RoofID: return "Roof";
-		case API_MeshID: return "Mesh";
-		case API_ZoneID: return "Zone";
-		case API_CurtainWallID: return "CurtainWall";
-		case API_ShellID: return "Shell";
-		case API_SkylightID: return "Skylight";
-		case API_MorphID: return "Morph";
-		case API_StairID: return "Stair";
-		case API_RailingID: return "Railing";
-		case API_OpeningID: return "Opening";
-		default: return "Other";
-	}
-}
 
 class InspectElementsCommand : public BimKernelBaseCommand {
 public:
@@ -2495,8 +3442,11 @@ public:
 	virtual GS::ObjectState Execute (const GS::ObjectState& parameters, GS::ProcessControl& /*processControl*/) const override
 	{
 		GS::ObjectState res;
-		GS::Array<API_Guid> targetGuids;
 
+		DatabaseSwitcher dbSwitch;
+		dbSwitch.SwitchToByParams (parameters);
+
+		GS::Array<API_Guid> targetGuids;
 		GS::Array<GS::UniString> guidStrings;
 		if (parameters.Get ("elements", guidStrings) && !guidStrings.IsEmpty ()) {
 			for (UIndex i = 0; i < guidStrings.GetSize (); ++i) {
@@ -2509,20 +3459,7 @@ public:
 				ACAPI_Element_GetElemList (API_ZombieElemID, &targetGuids);
 			} else {
 				for (UIndex t = 0; t < typesFilter.GetSize (); ++t) {
-					API_ElemTypeID tid = API_ZombieElemID;
-					if (typesFilter[t] == "Wall") tid = API_WallID;
-					else if (typesFilter[t] == "Slab") tid = API_SlabID;
-					else if (typesFilter[t] == "Column") tid = API_ColumnID;
-					else if (typesFilter[t] == "Beam") tid = API_BeamID;
-					else if (typesFilter[t] == "Window") tid = API_WindowID;
-					else if (typesFilter[t] == "Door") tid = API_DoorID;
-					else if (typesFilter[t] == "Object") tid = API_ObjectID;
-					else if (typesFilter[t] == "Roof") tid = API_RoofID;
-					else if (typesFilter[t] == "Mesh") tid = API_MeshID;
-					else if (typesFilter[t] == "Morph") tid = API_MorphID;
-					else if (typesFilter[t] == "Zone") tid = API_ZoneID;
-					else if (typesFilter[t] == "Stair") tid = API_StairID;
-					else if (typesFilter[t] == "Railing") tid = API_RailingID;
+					API_ElemTypeID tid = ElemTypeFromString (typesFilter[t]);
 					if (tid != API_ZombieElemID) {
 						GS::Array<API_Guid> list;
 						ACAPI_Element_GetElemList (tid, &list);
@@ -2539,6 +3476,9 @@ public:
 		if (hasFloorFilter) {
 			parameters.Get ("floorInd", floorFilter);
 		}
+
+		bool includePolygons = false;
+		parameters.Get ("includePolygons", includePolygons);
 
 		GS::Array<GS::ObjectState> results;
 		for (UIndex i = 0; i < targetGuids.GetSize (); ++i) {
@@ -2557,6 +3497,7 @@ public:
 			item.Add ("floorInd", (Int32) elem.header.floorInd);
 			item.Add ("layerIndex", elem.header.layer.ToInt32_Deprecated ());
 			item.Add ("layerName", GetAttributeNameByIndex (API_LayerID, elem.header.layer));
+			item.Add ("renovationStatus", RenovationStatusToString (elem.header.renovationStatus));
 
 			GS::UniString elemIdStr;
 			if (ACAPI_Element_GetElementInfoString (&elem.header.guid, &elemIdStr) == NoError) {
@@ -2581,6 +3522,7 @@ public:
 				item.Add ("height", elem.wall.height);
 				item.Add ("bottomOffset", elem.wall.bottomOffset);
 				item.Add ("thickness", elem.wall.thickness);
+				item.Add ("arcAngle", elem.wall.angle);
 				item.Add ("contPen", (Int32) elem.wall.contPen);
 				if (elem.wall.modelElemStructureType == API_BasicStructure) {
 					item.Add ("structure", "Basic");
@@ -2588,6 +3530,9 @@ public:
 				} else if (elem.wall.modelElemStructureType == API_CompositeStructure) {
 					item.Add ("structure", "Composite");
 					item.Add ("composite", GetAttributeNameByIndex (API_CompWallID, elem.wall.composite));
+				} else if (elem.wall.modelElemStructureType == API_ProfileStructure) {
+					item.Add ("structure", "Profile");
+					item.Add ("profileName", GetAttributeNameByIndex (API_ProfileID, elem.wall.profileAttr));
 				}
 			} else if (elem.header.type == API_SlabID) {
 				item.Add ("level", elem.slab.level);
@@ -2599,18 +3544,51 @@ public:
 					item.Add ("structure", "Composite");
 					item.Add ("composite", GetAttributeNameByIndex (API_CompWallID, elem.slab.composite));
 				}
+				if (includePolygons) {
+					ExtractPolygonFromMemo (elem.header.guid, item);
+				}
 			} else if (elem.header.type == API_ColumnID) {
 				item.Add ("posX", elem.column.origoPos.x);
 				item.Add ("posY", elem.column.origoPos.y);
 				item.Add ("bottomOffset", elem.column.bottomOffset);
 				item.Add ("height", elem.column.height);
+				API_ElementMemo segMemo {};
+				if (ACAPI_Element_GetMemo (elem.header.guid, &segMemo, APIMemoMask_ColumnSegment) == NoError && segMemo.columnSegments != nullptr) {
+					const API_AssemblySegmentData& sd = segMemo.columnSegments[0].assemblySegmentData;
+					item.Add ("width", sd.nominalWidth);
+					item.Add ("depth", sd.nominalHeight);
+					item.Add ("isCircular", sd.circleBased);
+					if (sd.modelElemStructureType == API_ProfileStructure) {
+						item.Add ("structure", "Profile");
+						item.Add ("profileName", GetAttributeNameByIndex (API_ProfileID, sd.profileAttr));
+					} else {
+						item.Add ("structure", "Basic");
+						item.Add ("buildingMaterial", GetAttributeNameByIndex (API_BuildingMaterialID, sd.buildingMaterial));
+					}
+				}
+				ACAPI_DisposeElemMemoHdls (&segMemo);
 			} else if (elem.header.type == API_BeamID) {
 				item.Add ("begX", elem.beam.begC.x);
 				item.Add ("begY", elem.beam.begC.y);
 				item.Add ("endX", elem.beam.endC.x);
 				item.Add ("endY", elem.beam.endC.y);
 				item.Add ("level", elem.beam.level);
-			} else if (elem.header.type == API_ObjectID) {
+				API_ElementMemo segMemo {};
+				if (ACAPI_Element_GetMemo (elem.header.guid, &segMemo, APIMemoMask_BeamSegment) == NoError && segMemo.beamSegments != nullptr) {
+					const API_AssemblySegmentData& sd = segMemo.beamSegments[0].assemblySegmentData;
+					item.Add ("width", sd.nominalWidth);
+					item.Add ("depth", sd.nominalHeight);
+					item.Add ("isCircular", sd.circleBased);
+					if (sd.modelElemStructureType == API_ProfileStructure) {
+						item.Add ("structure", "Profile");
+						item.Add ("profileName", GetAttributeNameByIndex (API_ProfileID, sd.profileAttr));
+					} else {
+						item.Add ("structure", "Basic");
+						item.Add ("buildingMaterial", GetAttributeNameByIndex (API_BuildingMaterialID, sd.buildingMaterial));
+					}
+				}
+				ACAPI_DisposeElemMemoHdls (&segMemo);
+			} else if (elem.header.type == API_ObjectID || elem.header.type == API_LampID) {
 				item.Add ("posX", elem.object.pos.x);
 				item.Add ("posY", elem.object.pos.y);
 				item.Add ("level", elem.object.level);
@@ -2618,14 +3596,28 @@ public:
 				item.Add ("xRatio", elem.object.xRatio);
 				item.Add ("yRatio", elem.object.yRatio);
 				item.Add ("libInd", elem.object.libInd);
+				item.Add ("libPartName", GetLibraryPartNameByIndex (elem.object.libInd));
 			} else if (elem.header.type == API_WindowID || elem.header.type == API_DoorID) {
 				const bool isWin = (elem.header.type == API_WindowID);
+				const API_OpeningBaseType& op = isWin ? elem.window.openingBase : elem.door.openingBase;
 				item.Add ("ownerGuid", APIGuidToString (isWin ? elem.window.owner : elem.door.owner));
 				item.Add ("objLoc", isWin ? elem.window.objLoc : elem.door.objLoc);
 				item.Add ("lower", isWin ? elem.window.lower : elem.door.lower);
-				item.Add ("width", isWin ? elem.window.openingBase.width : elem.door.openingBase.width);
-				item.Add ("height", isWin ? elem.window.openingBase.height : elem.door.openingBase.height);
+				item.Add ("width", op.width);
+				item.Add ("height", op.height);
 				item.Add ("revealDepthOffset", isWin ? elem.window.revealDepthOffset : elem.door.revealDepthOffset);
+				item.Add ("libInd", op.libInd);
+				item.Add ("libPartName", GetLibraryPartNameByIndex (op.libInd));
+			} else if (elem.header.type == API_ZoneID) {
+				item.Add ("roomName", GS::UniString (elem.zone.roomName));
+				item.Add ("roomNo", GS::UniString (elem.zone.roomNoStr));
+				item.Add ("level", elem.zone.roomBaseLev);
+				item.Add ("height", elem.zone.roomHeight);
+				if (includePolygons) {
+					ExtractPolygonFromMemo (elem.header.guid, item);
+				}
+			} else if (includePolygons && (elem.header.type == API_RoofID || elem.header.type == API_MeshID || elem.header.type == API_HatchID || elem.header.type == API_PolyLineID)) {
+				ExtractPolygonFromMemo (elem.header.guid, item);
 			}
 
 			results.Push (item);
@@ -2639,8 +3631,19 @@ public:
 };
 
 // =============================================================================
-// 21. ManageNavigatorViews Command (list, modify, goTo)
+// 22. ManageNavigatorViews Command (list, modify, goTo — Memory Leaks Fixed)
 // =============================================================================
+
+static void DisposeNavigatorViewPtrs (API_NavigatorView& navView)
+{
+	if (navView.modelViewOpt != nullptr) {
+		ACAPI_FreeGDLModelViewOptionsPtr (&navView.modelViewOpt->gdlOptions);
+		BMKillPtr ((GSPtr*) &navView.modelViewOpt);
+	}
+	if (navView.dimPrefs != nullptr) {
+		BMKillPtr ((GSPtr*) &navView.dimPrefs);
+	}
+}
 
 static void CollectNavItemsRecursive (API_NavigatorMapID mapId, const API_Guid& parentGuid, GS::Array<GS::ObjectState>& outList)
 {
@@ -2656,28 +3659,28 @@ static void CollectNavItemsRecursive (API_NavigatorMapID mapId, const API_Guid& 
 	for (UIndex i = 0; i < children.GetSize (); ++i) {
 		API_NavigatorItem& child = children[i];
 		child.mapId = mapId;
-		if (child.itemType != API_FolderNavItem && child.itemType != API_UndefinedNavItem && child.itemType != API_ProjectNavItem) {
-			GS::ObjectState vState;
-			vState.Add ("guid", APIGuidToString (child.guid));
-			vState.Add ("name", GS::UniString (child.uName));
-			vState.Add ("uiId", GS::UniString (child.uiId));
-			vState.Add ("itemType", (Int32) child.itemType);
-
+		if (child.itemType != API_UndefinedNavItem && child.itemType != API_ProjectNavItem) {
 			API_NavigatorView navView {};
-			if (ACAPI_Navigator_GetNavigatorView (&child, &navView) == NoError) {
-				vState.Add ("layerCombination", GS::UniString (navView.layerCombination));
-				vState.Add ("modelViewOptName", GS::UniString (navView.modelViewOptName));
-				vState.Add ("penSetName", GS::UniString (navView.penSetName));
-				vState.Add ("drawingScale", navView.drawingScale);
-				if (navView.modelViewOpt != nullptr) {
-					ACAPI_FreeGDLModelViewOptionsPtr (&navView.modelViewOpt->gdlOptions);
-					BMKillPtr ((GSPtr*) &navView.modelViewOpt);
+			bool hasViewSettings = (ACAPI_Navigator_GetNavigatorView (&child, &navView) == NoError);
+			bool isFolder = (child.itemType == API_FolderNavItem);
+			if (!isFolder || (hasViewSettings && (navView.saveLaySet || std::strlen (navView.layerCombination) > 0))) {
+				GS::ObjectState vState;
+				vState.Add ("guid", APIGuidToString (child.guid));
+				vState.Add ("name", GS::UniString (child.uName));
+				vState.Add ("uiId", GS::UniString (child.uiId));
+				vState.Add ("itemType", (Int32) child.itemType);
+				vState.Add ("isFolder", isFolder);
+				if (hasViewSettings) {
+					vState.Add ("layerCombination", GS::UniString (navView.layerCombination));
+					vState.Add ("modelViewOptName", GS::UniString (navView.modelViewOptName));
+					vState.Add ("penSetName", GS::UniString (navView.penSetName));
+					vState.Add ("drawingScale", navView.drawingScale);
 				}
-				if (navView.dimPrefs != nullptr) {
-					BMKillPtr ((GSPtr*) &navView.dimPrefs);
-				}
+				outList.Push (vState);
 			}
-			outList.Push (vState);
+			if (hasViewSettings) {
+				DisposeNavigatorViewPtrs (navView);
+			}
 		}
 		CollectNavItemsRecursive (mapId, child.guid, outList);
 	}
@@ -2747,20 +3750,26 @@ public:
 
 			GS::UniString newName;
 			if (parameters.Get ("name", newName) && !newName.IsEmpty ()) {
-				GS::ucsncpy (item.uName, newName.ToUStr (), API_UniLongNameLen - 1);
+				CopyUniToUCharBuf (item.uName, newName);
 				item.customName = true;
 			}
 
 			GS::UniString layerComb;
 			if (parameters.Get ("layerCombination", layerComb) && !layerComb.IsEmpty ()) {
-				std::strncpy (view.layerCombination, layerComb.ToCStr ().Get (), API_AttrNameLen - 1);
+				CopyUniToCharBuf (view.layerCombination, layerComb);
 				view.saveLaySet = true;
 			}
 
 			GS::UniString mvoName;
 			if (parameters.Get ("modelViewOptName", mvoName) && !mvoName.IsEmpty ()) {
-				std::strncpy (view.modelViewOptName, mvoName.ToCStr ().Get (), API_LongNameLen - 1);
+				CopyUniToCharBuf (view.modelViewOptName, mvoName);
 				view.saveDispOpt = true;
+			}
+
+			GS::UniString penSetName;
+			if (parameters.Get ("penSetName", penSetName) && !penSetName.IsEmpty ()) {
+				CopyUniToCharBuf (view.penSetName, penSetName);
+				view.savePenSet = true;
 			}
 
 			Int32 scale = 0;
@@ -2770,6 +3779,8 @@ public:
 			}
 
 			GSErrCode err = ACAPI_Navigator_ChangeNavigatorView (&item, &view);
+			DisposeNavigatorViewPtrs (view); // Fixed B3 leak!
+
 			res.Add ("success", err == NoError);
 			if (err != NoError) {
 				res.Add ("errorCode", (Int32) err);
@@ -2784,7 +3795,7 @@ public:
 };
 
 // =============================================================================
-// 22. DirectExport Command (Direct export to IFC, PDF, PLN, PLA, PNG, JPEG)
+// 23. DirectExport Command (IFC, PDF, PLN, PLA, PNG, JPEG, TIFF, BMP, SAF + viewGuid)
 // =============================================================================
 
 class DirectExportCommand : public BimKernelBaseCommand {
@@ -2804,19 +3815,34 @@ public:
 			return res;
 		}
 
+		GS::UniString viewGuidStr;
+		if (parameters.Get ("viewGuid", viewGuidStr) && !viewGuidStr.IsEmpty ()) {
+			GSErrCode vErr = ACAPI_View_GoToView (viewGuidStr.ToCStr ().Get ());
+			if (vErr != NoError) {
+				res.Add ("success", false);
+				res.Add ("error", "Failed to navigate to viewGuid before export");
+				res.Add ("errorCode", (Int32) vErr);
+				return res;
+			}
+		}
+
 		GS::UniString format = "ifc";
 		parameters.Get ("format", format);
+		GS::UniString fmtLow = format;
+		fmtLow.SetToLowerCase ();
 
 		IO::Location loc (filePath);
 		API_FileSavePars fsp {};
 		fsp.file = &loc;
 		GSErrCode err = NoError;
 
-		if (format == "ifc" || format == "IFC") {
+		if (fmtLow == "ifc") {
 			fsp.fileTypeID = APIFType_IfcFile;
 			API_SavePars_Ifc ifcPars {};
 			ifcPars.subType = API_IFC;
-			ifcPars.elementsToIfcExport = API_EntireProject;
+			bool visibleOnly = false;
+			parameters.Get ("visibleOnly", visibleOnly);
+			ifcPars.elementsToIfcExport = visibleOnly ? API_VisibleElementsOnAllStories : API_EntireProject;
 			ifcPars.includeBoundingBoxGeometry = false;
 
 			GS::Array<API_IFCTranslatorIdentifier> translators;
@@ -2824,11 +3850,11 @@ public:
 				ifcPars.translatorIdentifier = translators[0];
 			}
 			err = ACAPI_ProjectOperation_Save (&fsp, &ifcPars);
-		} else if (format == "pdf" || format == "PDF") {
+		} else if (fmtLow == "pdf") {
 			fsp.fileTypeID = APIFType_PdfFile;
 			API_SavePars_Pdf pdfPars {};
 			err = ACAPI_ProjectOperation_Save (&fsp, &pdfPars);
-		} else if (format == "pla" || format == "PLA") {
+		} else if (fmtLow == "pla") {
 			fsp.fileTypeID = APIFType_A_PlanFile;
 			API_SavePars_Archive archPars {};
 			archPars.picturesInTIFF = true;
@@ -2836,20 +3862,27 @@ public:
 			archPars.propertiesOn = true;
 			archPars.libraryPartsOn = true;
 			err = ACAPI_ProjectOperation_Save (&fsp, &archPars);
-		} else if (format == "png" || format == "PNG") {
-			fsp.fileTypeID = APIFType_PNGFile;
+		} else if (fmtLow == "png" || fmtLow == "jpg" || fmtLow == "jpeg" || fmtLow == "tif" || fmtLow == "tiff" || fmtLow == "bmp") {
+			if (fmtLow == "png") fsp.fileTypeID = APIFType_PNGFile;
+			else if (fmtLow == "jpg" || fmtLow == "jpeg") fsp.fileTypeID = APIFType_JPEGFile;
+			else if (fmtLow == "tif" || fmtLow == "tiff") fsp.fileTypeID = APIFType_TIFFFile;
+			else fsp.fileTypeID = APIFType_BMPFile;
+
 			API_SavePars_Picture picPars {};
 			picPars.colorDepth = APIColorDepth_TC32;
 			picPars.view2D = true;
 			parameters.Get ("view2D", picPars.view2D);
 			err = ACAPI_ProjectOperation_Save (&fsp, &picPars);
+		} else if (fmtLow == "saf") {
+			fsp.fileTypeID = APIFType_SafFile;
+			err = ACAPI_ProjectOperation_Save (&fsp);
 		} else {
 			fsp.fileTypeID = APIFType_PlanFile;
 			err = ACAPI_ProjectOperation_Save (&fsp);
 		}
 
 		res.Add ("success", err == NoError);
-		res.Add ("format", format);
+		res.Add ("format", fmtLow);
 		res.Add ("filePath", filePath);
 		if (err != NoError) {
 			res.Add ("errorCode", (Int32) err);
@@ -2881,7 +3914,7 @@ public:
 		cancelButton (GetReference (), CancelButtonId),
 		separator (GetReference (), SeparatorId)
 	{
-		SetTitle ("BimKernel v3.0.0");
+		SetTitle ("BimKernel v4.1.0 — 39 Native C++ Commands");
 		AttachToAllItems (*this);
 		Attach (*this);
 	}
@@ -2954,7 +3987,7 @@ GSErrCode Initialize (void)
 {
 	ACAPI_MenuItem_InstallMenuHandler (AddOnMenuID, MenuCommandHandler);
 
-	// Register BimKernel v3.0.0 commands (22 commands)
+	// Core v3.x Commands (1–23) — Upgraded & Leak-Free
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<PingCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ChangeElementsLayerCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageHotlinksCommand> ());
@@ -2964,6 +3997,7 @@ GSErrCode Initialize (void)
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<PublishSetCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ListLayoutDatabasesCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<PlaceDrawingOnLayoutCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageLayoutsCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<SetFloorPlanCutPlaneCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<SolidElementOperationsCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ModifyElementsGeometryCommand> ());
@@ -2977,6 +4011,26 @@ GSErrCode Initialize (void)
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<InspectElementsCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageNavigatorViewsCommand> ());
 	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<DirectExportCommand> ());
+
+	// Documentation & 2D / GDL Commands (24–29)
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageSectionsAndElevationsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageDetailsAndWorksheetsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<Manage2DDraftingCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageDimensionsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageLabelsAndAutotextCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageLibraryPartsCommand> ());
+
+	// Advanced BIM, 3D Mesh, Graphic Standards, Quantities & Clash Commands (30–39)
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageOpeningsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageAdvancedBIMElementsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageComplexProfilesCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<Manage3DViewAndCameraCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<Export3DMeshGeometryCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageGraphicStandardsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageRenovationAndOverridesCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<ManageSelectionAndGroupsCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<QueryQuantitiesAndPropertiesCommand> ());
+	ACAPI_AddOnAddOnCommunication_InstallAddOnCommandHandler (GS::NewOwned<DetectClashesCommand> ());
 
 	return NoError;
 }

@@ -4,10 +4,10 @@
     "languages": [
         "INT"
     ],
-    "version": "3.0.0",
+    "version": "4.0.0",
     "copyright": {
         "name": "BimKernel",
         "year": "2026"
     },
-    "description": "BimKernel Automation Add-On v3.0.0 for Archicad 30 & 29"
+    "description": "BimKernel Native C++ Automation Add-On v4.0.0 (39 Commands) for Archicad 30 & 29"
 }

@@ -4,3 +4,7 @@ Build/*
 out/*
 CMakeUserPresets.json
 APIDevKit-*/
+
+# Python cache
+__pycache__/
+*.pyc
