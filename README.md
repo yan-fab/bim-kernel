@@ -1,5 +1,6 @@
 # BimKernel (`BimKernel.apx`) — v4.1.0
 
+[![Release](https://img.shields.io/badge/Release-v4.1.0-brightgreen?style=for-the-badge&logo=github)](https://github.com/yan-fab/bim-kernel/releases/tag/v4.1.0)
 [![Archicad 30 & 29](https://img.shields.io/badge/Archicad-30%20%7C%2029-0066CC?style=for-the-badge&logo=archicad)](https://graphisoft.com/downloads/archicad)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20%7C%20ACAPI%20DevKit%2030%20%26%2029-00599C?style=for-the-badge&logo=cplusplus)](https://archicadapi.graphisoft.com/)
 [![Python SDK](https://img.shields.io/badge/Python%20SDK-v4.1.0-3776AB?style=for-the-badge&logo=python)](./python/bim_kernel.py)
@@ -45,7 +46,7 @@ Cobertura completa de Cortes/Elevações, Detalhes/Worksheets, Desenho 2D + Imag
 
 | # | Comando (`BimKernel.*`) | Domínio | Descrição |
 | :-: | :--- | :--- | :--- |
-| **1** | `Ping` | Diagnóstico | Versão (`4.0.0`), build do Archicad, janela ativa e lista dos 39 comandos. |
+| **1** | `Ping` | Diagnóstico | Versão (`4.1.0`), build do Archicad, janela ativa e lista dos 39 comandos. |
 | **2** | `ChangeElementsLayer` | Camadas | Move elementos para camada alvo (cria automaticamente se não existir). |
 | **3** | `ManageHotlinks` | Hotlinks | `list`, `import` (`.mod`/`.pln`/`.ifc` com translação + rotação), `break`, `delete`. |
 | **4** | `DeleteElements` | Edição | Exclusão em lote transacional em qualquer banco de dados (Planta, Corte, Detalhe, Layout). |
@@ -83,11 +84,37 @@ Cobertura completa de Cortes/Elevações, Detalhes/Worksheets, Desenho 2D + Imag
 | **36** | `ManageRenovationAndOverrides` | Renovação | Define status de renovação (`Existing`, `ToBeDemolished`, `New`) e lista Combinações de Sobreposição Gráfica. |
 | **37** | `ManageSelectionAndGroups` | Seleção / Grupos | Lê/altera seleção ativa, aplica Zoom em elementos (`zoomToElements`) e cria/suspende Grupos (`ACAPI_Grouping_CreateGroup`). |
 | **38** | `QueryQuantitiesAndProperties` | Orçamento / QTO | Extrai volumes líquidos/brutos, áreas, perímetros e comprimentos (`ACAPI_Element_GetQuantities`) e propriedades BIM avaliadas. |
-| **39** | `DetectClashes` | Coordenação | Detector C++ de interferências geométricas 3D (AABB + folga vertical `clearanceZ`) entre sistemas (ex.: Vigas × Portas/Janelas/Escadas). |
+| **39** | `DetectClashes` | Coordenação | Detector C++ de interferências geométricas 3D (AABB + `toleranceXY`/`toleranceZ`, `clearanceZ`, `ignoreHosted=true` e deduplicação de pares). |
 
 ---
 
-## Compilação e Instalação
+## Quick Start (Python SDK v4.1.0)
+
+```python
+import bim_kernel as bk
+
+# 1. Verificar conexão com Archicad 30 / 29
+print(bk.ping())  # -> version: "4.1.0", 39 commands active
+
+# 2. Detectar clashes 3D (ignorando aberturas na própria parede hospedeira)
+res = bk.detect_clashes(
+    types_a=["Wall", "Column", "Beam"],
+    types_b=["Wall", "Column", "Beam", "Slab"],
+    tolerance_xy=0.003,
+    tolerance_z=0.003,
+    ignore_hosted=True,
+)
+print("Clashes:", res["clashCount"])
+```
+
+---
+
+## Download, Compilação e Instalação
+
+### Download dos Binários Prontos (Release `v4.1.0`)
+Baixe diretamente em [Releases — v4.1.0](https://github.com/yan-fab/bim-kernel/releases/tag/v4.1.0):
+- `BimKernel_AC30.apx` — Archicad 30 (Release x64)
+- `BimKernel_AC29.apx` — Archicad 29 (Release x64)
 
 ### Compilar Binários Release (Archicad 30 e Archicad 29)
 ```powershell
@@ -95,4 +122,4 @@ python Tools/BuildAddOn.py -c config.json -v 30 29 -b Release
 ```
 
 ### Instalar sem Conflitos
-Execute `instalar_extensao.bat` — remove automaticamente instalações duplicadas antigas e instala o `BimKernel.apx` (`v4.0.0`) no Archicad 30 e/ou Archicad 29.
+Feche o Archicad e execute `instalar_extensao.bat` — remove automaticamente instalações duplicadas antigas e instala o `BimKernel.apx` (`v4.1.0`) no Archicad 30 e/ou Archicad 29.
