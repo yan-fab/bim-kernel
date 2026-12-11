@@ -2,11 +2,11 @@
 
 'STR#' ID_ADDON_INFO "Add-on Name and Description" {
 /* [  1] */		"BimKernel"
-/* [  2] */		"BimKernel v4.0.0 - 39 Native C++ Commands for Archicad 30 & 29"
+/* [  2] */		"BimKernel v4.1.0 - 39 Native C++ Commands for Archicad 30 & 29"
 }
 
 'STR#' ID_ADDON_MENU "Strings for the Menu" {
-/* [  1] */		"BimKernel v4.0.0... ^E3 ^ES ^EE ^EI ^ED ^ET ^10001"
+/* [  1] */		"BimKernel v4.1.0... ^E3 ^ES ^EE ^EI ^ED ^ET ^10001"
 }
 
 'GDLG' ID_ADDON_DLG Modal | grow   40   40  345  128  "" {

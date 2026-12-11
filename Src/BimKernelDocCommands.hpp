@@ -114,7 +114,7 @@ public:
 				parameters.Get ("lookY", lookY);
 			}
 
-			GS::UniString name = isElev ? "Fachada Automática" : "Corte Automático";
+			GS::UniString name = isElev ? "Auto Elevation" : "Auto Section";
 			parameters.Get ("name", name);
 			GS::UniString markerId = isElev ? "E-01" : "C-01";
 			parameters.Get ("markerId", markerId);

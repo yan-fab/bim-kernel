@@ -856,7 +856,7 @@ def create_section_or_elevation(
     end_x: float,
     end_y: float,
     kind: str = "Section",
-    name: str = "Corte Automático",
+    name: str = "Auto Section",
     marker_id: str = "C-01",
     depth: float = 25.0,
     look_x: Optional[float] = None,
